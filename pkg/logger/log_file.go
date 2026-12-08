@@ -41,7 +41,7 @@ func buildLogCores(mainFile, errFile io.Writer, level zapcore.Level) []zapcore.C
 	return []zapcore.Core{
 		zapcore.NewCore(defaultEnc(), zapcore.Lock(zapcore.AddSync(mainFile)), mainEnabled),
 		zapcore.NewCore(defaultEnc(), zapcore.Lock(zapcore.AddSync(errFile)), errEnabled),
-		zapcore.NewCore(defaultEnc(), zapcore.Lock(zapcore.AddSync(os.Stdout)), mainEnabled),
+		zapcore.NewCore(defaultEnc(), zapcore.Lock(consoleSyncer{os.Stdout}), mainEnabled),
 	}
 }
 

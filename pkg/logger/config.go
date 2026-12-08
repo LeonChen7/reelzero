@@ -82,7 +82,7 @@ func defaultEnc() zapcore.Encoder {
 	return zapcore.NewJSONEncoder(cfg)
 }
 func defaultWS() zapcore.WriteSyncer {
-	return zapcore.AddSync(os.Stdout)
+	return consoleSyncer{os.Stdout}
 }
 func defaultLvl() zapcore.Level {
 	return zapcore.InfoLevel
