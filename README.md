@@ -183,13 +183,13 @@ sequenceDiagram
 - Bounded, configurable database connection pools in every service.
 - Uniqueness enforced by database constraints; concurrent duplicate writes are recognised and reported as user errors.
 
-**Live X-ray mode** *(in progress)*
-- Toggle it while using the app to watch each action travel through the system: gateway → RPC services → Redis / MySQL / Kafka, with per-hop latency.
-- Protection mechanisms light up as they fire: rate limiting (429), open circuit breakers, load shedding.
-- Asynchronous pipelines made visible: Kafka events, the like syncer flushing to MySQL, and feed fan-out reaching followers' inboxes.
+**Live X-ray mode**
+- **Trace**: every tap becomes a journey through the system, built from the real OpenTelemetry trace: gateway → RPC services → Redis / MySQL / Kafka, with per-hop timing and the SQL that ran.
+- **Guards**: rate-limit rejections, circuit-breaker state per RPC method, CPU and load shedding per service, read live from each service's Prometheus metrics. A built-in burst button lets you trip the limiter yourself.
+- **Pipelines**: what keeps happening after the response. Trace context travels through Kafka headers, so consumers in other services show up in the same trace; the like syncer's countdown to MySQL, Kafka consumer lag and feed fan-out are shown live.
 
 **Observability and quality**
-- Prometheus metrics on every process, OpenTelemetry tracing, structured zap logs with trace IDs, Loki / Alloy / Grafana log pipeline.
+- Prometheus metrics on every process; OpenTelemetry tracing end to end, including MySQL statements (a GORM plugin) and Kafka hops (trace context in message headers); Jaeger for local trace storage; structured zap logs with trace IDs and a Loki / Alloy / Grafana log pipeline.
 - Table-driven unit tests on a pure-Go SQLite database (no Docker, no cgo), including concurrency tests run with `-race`.
 - Schema managed by versioned golang-migrate migrations; golangci-lint configuration included.
 
@@ -213,11 +213,11 @@ sequenceDiagram
 | Area | Choices |
 |---|---|
 | Language / framework | Go 1.26, go-zero 1.10 (goctl code generation), GORM |
-| Frontend | Next.js (React, TypeScript), Tailwind CSS, Framer Motion; Nginx `/api` proxy |
+| Frontend | Next.js (React, TypeScript), Tailwind CSS; route handlers read Jaeger, Prometheus endpoints and Kafka (kafkajs) |
 | Communication | gRPC + protobuf, etcd service discovery |
-| Storage | MySQL 8, Redis 7, Kafka, Aliyun OSS (MinIO planned) |
+| Storage | MySQL 8, Redis 7, Kafka, S3-compatible object storage (MinIO locally, Aliyun OSS supported) |
 | Auth | JWT (access + refresh), TOTP MFA |
-| Observability | Prometheus, OpenTelemetry, zap, Loki / Alloy / Grafana |
+| Observability | OpenTelemetry + Jaeger, Prometheus, zap, Loki / Alloy / Grafana |
 | Tooling | Docker Compose, golang-migrate, golangci-lint |
 
 ---
@@ -238,21 +238,30 @@ app/
 pkg/                    shared code: errors, JWT, Kafka, logging, DB helpers, test utilities
 migrations/             versioned SQL schema
 deploy/                 Docker Compose, Nginx, monitoring, scripts
-frontend/               web client (being rewritten in Next.js)
+frontend/               Next.js web client with the X-ray mode
 ```
 
 ---
 
 ## Getting started (macOS)
 
-Requirements: Go (the toolchain version in `go.mod` is fetched automatically), Docker Desktop, and Node 18+ for the frontend.
+Requirements: Go (the toolchain version in `go.mod` is fetched automatically), Docker Desktop, and Node 20+ for the frontend.
 
 ```bash
-make infra-up                    # etcd, MySQL :3309, Redis :6888, Kafka
+make infra-up                    # etcd, MySQL :3309, Redis :6888, Kafka, MinIO :9000, Jaeger :16686
 make migrate-up                  # create tables
+make storage-init                # create the video bucket and make it publicly readable
 make build-local                 # build 5 binaries into bin/
 bash deploy/scripts/run-local.sh # run all services in one terminal; Ctrl-C stops them all
+
+# second terminal
+make seed                        # 3 demo users, follows, 12 sample videos, some likes
+cd frontend && npm install && npm run dev   # http://localhost:3000
 ```
+
+Log in as `alex` / `reelzero123`, turn on **X-ray mode** at the bottom of the sidebar, and like a video.
+
+To see a circuit breaker open, stop one service while the app runs (`pkill -f communication-rpc`) and keep liking: likes still succeed, notifications fail fast, and Guards shows the switch go from Healthy to Paused.
 
 Smoke test:
 
@@ -262,20 +271,37 @@ curl -X POST localhost:8888/sessions -d 'username=alice&password=123456' -c /tmp
 curl -b /tmp/cj localhost:8888/users/me
 ```
 
-Frontend: the client is being rewritten in Next.js; setup instructions will land with it.
-
 Tests: `go test -race ./...`
 
-Video upload uses Aliyun OSS. Without credentials the service still starts, but publishing fails until a storage backend is configured.
+Object storage is chosen by `STORAGE_PROVIDER`: `s3` (the local default, MinIO) or `aliyun` (configured by `aliconfig.yaml`).
+
+---
+
+## Deploy on AWS (single EC2 host)
+
+One Ubuntu instance runs everything; videos live in S3. Tested on a 2 vCPU / 4 GB instance.
+
+1. Create an S3 bucket, allow public reads of its objects (bucket policy with `s3:GetObject`) and add a CORS rule for `GET`.
+2. Attach an IAM role to the instance that can `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on that bucket. The services pick up its temporary credentials from the instance metadata service; no keys are stored.
+3. Open ports 22 (your IP) and 80 in the security group. Give the root volume at least 20 GB.
+4. On the instance:
+
+```bash
+git clone https://github.com/LeonChen7/reelzero.git && cd reelzero
+S3_BUCKET=<bucket> S3_REGION=<region> bash deploy/ec2/setup.sh   # ~10 min the first time
+bash deploy/ec2/ingest-open-movies.sh                            # real clips from the Blender open movies
+```
+
+`setup.sh` installs Docker, Go and Node, starts the infrastructure with a small memory budget, runs migrations and tests, builds everything and installs systemd units (`reelzero@gateway`, `reelzero@video-rpc`, …, `reelzero-web`) behind Nginx on port 80. Re-run it after `git pull` to deploy a new version. Video credits: [deploy/ec2/VIDEO_CREDITS.md](deploy/ec2/VIDEO_CREDITS.md).
 
 ---
 
 ## Roadmap
 
-- [ ] Next.js client with the live X-ray mode
+- [x] Next.js client with the live X-ray mode
 - [ ] Load testing with k6, profiling hot paths with pprof
 - [ ] Map errors to proper HTTP status codes; connection-pool and RPC dashboards in Grafana
-- [ ] Kubernetes (kind): multiple replicas, HPA, MinIO, presigned direct-to-storage uploads
+- [ ] Kubernetes (kind): multiple replicas, HPA, presigned direct-to-storage uploads
 - [ ] Salted password hashing (bcrypt / argon2); credentials in the request body only
 
 ## License

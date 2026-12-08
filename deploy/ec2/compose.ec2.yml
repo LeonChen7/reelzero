@@ -1,0 +1,26 @@
+# Overrides for a single small EC2 host (4 GB RAM), used together with
+# deploy/docker-compose.yml by deploy/ec2/setup.sh. Videos go to AWS S3, so
+# MinIO is not started; every JVM and database is given a small memory budget.
+services:
+  minio:
+    profiles: ["local-storage"] # not started on EC2
+
+  mysql:
+    command:
+      - --innodb-buffer-pool-size=192M
+      - --performance-schema=OFF
+      - --max-connections=200
+    restart: unless-stopped
+
+  kafka:
+    environment:
+      KAFKA_HEAP_OPTS: "-Xmx384m -Xms384m"
+    restart: unless-stopped
+
+  redis:
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+
+  jaeger:
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+      MEMORY_MAX_TRACES: "5000"

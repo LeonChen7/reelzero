@@ -6,7 +6,7 @@ import (
 
 	"go_zero-tiktok/app/video/rpc/internal/svc"
 	"go_zero-tiktok/app/video/rpc/video_pb"
-	"go_zero-tiktok/pkg/storage/aliyun"
+	"go_zero-tiktok/pkg/storage"
 	myutils "go_zero-tiktok/pkg/utils"
 	"go_zero-tiktok/pkg/xerr"
 
@@ -39,7 +39,7 @@ func (l *PublishVideoLogic) PublishVideo(in *video_pb.PublishVideoRequest) (*vid
 	}
 
 	videoID := myutils.GenerateVideoID()
-	videoObjectKey := aliyun.BuildObjectKey(aliyun.ObjectTypeVideo, in.UserId, videoID, in.Filename)
+	videoObjectKey := storage.BuildObjectKey(storage.ObjectTypeVideo, in.UserId, videoID, in.Filename)
 
 	if _, err := l.svcCtx.Storage.UploadFile(bytes.NewReader(in.VideoData), videoObjectKey); err != nil {
 		return nil, xerr.HandleDaoError(err, "PublishVideo.UploadToOSS")

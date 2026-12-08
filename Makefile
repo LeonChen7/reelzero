@@ -1,5 +1,5 @@
 .PHONY: api-build gateway-build user-rpc video-rpc interaction-rpc communication-rpc \
-        infra-pull infra-up infra-stop monitoring-up monitoring-stop \
+        infra-pull infra-up infra-stop monitoring-up monitoring-stop storage-init seed \
         build-local run-gateway-local run-user-local run-video-local \
         run-interaction-local run-communication-local run-all-local \
         frontend-install frontend-dev frontend-build \
@@ -41,11 +41,20 @@ monitoring-up:
 monitoring-stop:
 	docker compose -f deploy/docker-compose.yml --profile monitoring stop
 
+# Object storage: create the bucket and make objects publicly readable (idempotent).
+storage-init:
+	bash deploy/scripts/storage-init.sh
+
+# Demo data: users, follows and sample videos published through the real API.
+# Needs the services running (bash deploy/scripts/run-local.sh).
+seed:
+	bash deploy/scripts/seed.sh
+
 # Prerequisite: start infrastructure on the host first, e.g. `make infra-up`.
 # Local (non-docker) mode: binaries read app/*/etc/*.yaml, with host env vars
 # pointing at 127.0.0.1 instead of docker service names. Override any var to
 # target another environment (e.g. docker/k8s service names).
-LOCAL_ENV := ETCD_HOSTS=127.0.0.1:2379 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3309 MYSQL_PASSWORD=yourpassword REDIS_HOST=127.0.0.1:6888 KAFKA_BROKERS=127.0.0.1:9092 ACCESS_SECRET=your_access_secret OTLP_ENDPOINT=localhost:4317
+LOCAL_ENV := ETCD_HOSTS=127.0.0.1:2379 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3309 MYSQL_PASSWORD=yourpassword REDIS_HOST=127.0.0.1:6888 KAFKA_BROKERS=127.0.0.1:9092 ACCESS_SECRET=your_access_secret OTLP_ENDPOINT=localhost:4317 RATELIMIT_REDIS_HOST=127.0.0.1:6888 STORAGE_PROVIDER=s3 S3_ENDPOINT=http://127.0.0.1:9000 S3_ACCESS_KEY=reelzero S3_SECRET_KEY=reelzero-secret S3_BUCKET=reelzero S3_PUBLIC_BASE_URL=http://localhost:9000/reelzero
 
 build-local:
 	go build -o bin/gateway ./app/gateway/api
@@ -108,7 +117,8 @@ db-shell:
 mysql: db-shell
 
 # Database migrations (run against the docker mysql container only, never local MySQL)
-MIGRATE_DSN := mysql://root:yourpassword@tcp(mysql:3306)/gozero-tiktok?charset=utf8mb4&parseTime=True&loc=Local
+MYSQL_PASSWORD ?= yourpassword
+MIGRATE_DSN := mysql://root:$(MYSQL_PASSWORD)@tcp(mysql:3306)/gozero-tiktok?charset=utf8mb4&parseTime=True&loc=Local
 # 用 make 内置 $(CURDIR) 拼绝对路径，避免 Git-for-Windows/MSYS 把 ../migrations 解析成 Git 安装目录
 MIGRATIONS_DIR := $(CURDIR)/migrations
 

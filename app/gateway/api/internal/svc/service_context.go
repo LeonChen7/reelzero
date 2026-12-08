@@ -7,6 +7,7 @@ import (
 	communicationservice "go_zero-tiktok/app/communication/rpc/communicationservice"
 	"go_zero-tiktok/app/gateway/api/internal/config"
 	"go_zero-tiktok/app/gateway/api/internal/middleware"
+	"go_zero-tiktok/app/gateway/api/internal/xray"
 	interactionservice "go_zero-tiktok/app/interaction/rpc/interactionservice"
 	"go_zero-tiktok/app/user/rpc/userservice"
 	"go_zero-tiktok/app/video/rpc/videoservice"
@@ -31,10 +32,10 @@ type ServiceContext struct {
 func NewServiceContext(c config.Config) *ServiceContext {
 	ctx := &ServiceContext{
 		Config:           c,
-		UserRpc:          userservice.NewUserService(zrpc.MustNewClient(c.UserRpc)),
-		VideoRpc:         videoservice.NewVideoService(zrpc.MustNewClient(c.VideoRpc)),
-		InteractionRpc:   interactionservice.NewInteractionService(zrpc.MustNewClient(c.InteractionRpc)),
-		CommunicationRpc: communicationservice.NewCommunicationService(zrpc.MustNewClient(c.CommunicationRpc)),
+		UserRpc:          userservice.NewUserService(newRpcClient(c.UserRpc)),
+		VideoRpc:         videoservice.NewVideoService(newRpcClient(c.VideoRpc)),
+		InteractionRpc:   interactionservice.NewInteractionService(newRpcClient(c.InteractionRpc)),
+		CommunicationRpc: communicationservice.NewCommunicationService(newRpcClient(c.CommunicationRpc)),
 		RateLimit:        newRateLimit(c.RateLimit),
 	}
 
@@ -101,4 +102,11 @@ func (s *ServiceContext) Close() {
 	if s.TrackingEventProducer != nil {
 		_ = s.TrackingEventProducer.Close()
 	}
+}
+
+// newRpcClient swaps go-zero's built-in client breaker for xray.BreakerInterceptor,
+// the same breaker with metrics, so the X-ray mode can show when one opens.
+func newRpcClient(c zrpc.RpcClientConf) zrpc.Client {
+	c.Middlewares.Breaker = false
+	return zrpc.MustNewClient(c, zrpc.WithUnaryClientInterceptor(xray.BreakerInterceptor))
 }

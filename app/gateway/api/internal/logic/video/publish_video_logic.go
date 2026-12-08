@@ -7,6 +7,7 @@ import (
 	communicationpb "go_zero-tiktok/app/communication/rpc/communication_pb"
 	"go_zero-tiktok/app/gateway/api/internal/svc"
 	"go_zero-tiktok/app/gateway/api/internal/types"
+	"go_zero-tiktok/app/gateway/api/internal/xray"
 	videopb "go_zero-tiktok/app/video/rpc/video_pb"
 	myutils "go_zero-tiktok/pkg/utils"
 	"go_zero-tiktok/pkg/xerr"
@@ -14,6 +15,8 @@ import (
 	logger "go_zero-tiktok/pkg/logger"
 
 	"github.com/zeromicro/go-zero/zrpc"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 type PublishVideoLogic struct {
@@ -99,15 +102,20 @@ func (l *PublishVideoLogic) fanoutToFollowers(videoID, authorID, publishAt int64
 		}
 	}()
 
-	// 独立超时上下文，扇出同步执行，最坏情况控制在 10s 内，不拖垮发布请求
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// 独立超时上下文，扇出同步执行，最坏情况控制在 10s 内，不拖垮发布请求。
+	// WithoutCancel 保留请求的 trace（扇出出现在同一条链路里），但不随请求取消。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(l.ctx), 10*time.Second)
 	defer cancel()
+	ctx, span := otel.Tracer("gateway").Start(ctx, "feed.fanout")
+	defer span.End()
+	start := time.Now()
 
 	fans, err := l.fetchAllFans(ctx, authorID)
 	if err != nil {
 		l.Errorf("fetch fans of author %d failed, skip fanout: %v", authorID, err)
 		return
 	}
+	span.SetAttributes(attribute.Int("fanout.followers", len(fans)))
 	if len(fans) == 0 {
 		return
 	}
@@ -118,7 +126,11 @@ func (l *PublishVideoLogic) fanoutToFollowers(videoID, authorID, publishAt int64
 		PublishAt: publishAt,
 	}); err != nil {
 		l.Errorf("feed fanout failed, videoID=%d fans=%d: %v", videoID, len(fans), err)
+		return
 	}
+	xray.FanoutInboxes.Add(float64(len(fans)))
+	xray.FanoutLast.Set(float64(len(fans)), "inboxes")
+	xray.FanoutLast.Set(float64(time.Since(start).Milliseconds()), "ms")
 }
 
 // fetchAllFans 循环翻页拉取作者全部粉丝，带扇出上限保护。

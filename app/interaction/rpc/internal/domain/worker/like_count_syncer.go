@@ -64,6 +64,7 @@ func NewLikeCountSyncer(
 // Start 启动后台定时同步循环。
 func (s *LikeCountSyncer) Start(ctx context.Context) {
 	appLogger.Info("LikeCountSyncer starting")
+	syncerInterval.Set(s.interval.Seconds())
 	go func() {
 		ticker := time.NewTicker(s.interval)
 		defer ticker.Stop()
@@ -80,6 +81,7 @@ func (s *LikeCountSyncer) Start(ctx context.Context) {
 				if err := s.syncOnce(ctx); err != nil {
 					appLogger.Errorf("LikeCountSyncer sync failed: %v", err)
 				}
+				syncerLastRun.Set(float64(time.Now().Unix()))
 			}
 		}
 	}()
@@ -105,7 +107,9 @@ func (s *LikeCountSyncer) syncOnce(ctx context.Context) error {
 	for _, videoID := range likeVideoIDs {
 		if err := s.syncVideoLike(ctx, videoID); err != nil {
 			appLogger.Errorf("sync like video %d failed: %v", videoID, err)
+			continue
 		}
+		syncerFlushed.Inc("like")
 	}
 
 	favoriteVideoIDs, err := s.cache.PopFavoriteDirtyVideos(ctx, s.batchSize)
@@ -115,7 +119,9 @@ func (s *LikeCountSyncer) syncOnce(ctx context.Context) error {
 	for _, videoID := range favoriteVideoIDs {
 		if err := s.syncVideoFavorite(ctx, videoID); err != nil {
 			appLogger.Errorf("sync favorite video %d failed: %v", videoID, err)
+			continue
 		}
+		syncerFlushed.Inc("favorite")
 	}
 
 	return nil

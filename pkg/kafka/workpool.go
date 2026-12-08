@@ -140,7 +140,9 @@ func (p *WorkerPool) safeConsume(msg *Event) (err error) {
 			err = fmt.Errorf("handler panic: %v\n%s", r, debug.Stack())
 		}
 	}()
-	return p.handler.Consume(context.Background(), msg)
+	ctx, span := startConsumeSpan(context.Background(), msg)
+	defer func() { endSpan(span, err) }()
+	return p.handler.Consume(ctx, msg)
 }
 
 // Submit 提交任务。按 Key 哈希路由到固定分片，同 key 必进同一分片（同一 worker 串行）。

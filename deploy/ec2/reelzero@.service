@@ -1,0 +1,20 @@
+# One unit per backend service, e.g. reelzero@gateway, reelzero@user-rpc.
+# Installed by deploy/ec2/setup.sh; __APP_DIR__ is replaced with the checkout.
+[Unit]
+Description=reelzero %i
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=/etc/reelzero/env
+EnvironmentFile=-/etc/reelzero/%i.env
+ExecStart=__APP_DIR__/bin/%i -f ${CONFIG}
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

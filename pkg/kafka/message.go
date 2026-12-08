@@ -13,6 +13,9 @@ type Message struct {
 	Offset    int64  `json:"Offset"`
 	Key       []byte `json:"Key"`
 	Value     []byte `json:"Value"`
+	// Trace carries the producer's trace context (W3C traceparent) from the
+	// Kafka message headers. Not serialized into the payload.
+	Trace map[string]string `json:"-"`
 }
 
 type Event struct {

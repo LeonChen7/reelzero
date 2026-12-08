@@ -62,6 +62,7 @@ func (k *KafkaReader) Fetch(ctx context.Context) (*Event, error) {
 	event.Msg.Partition = m.Partition
 	event.Msg.Offset = m.Offset
 	event.Msg.Key = m.Key
+	event.Msg.Trace = extractTraceHeaders(m.Headers)
 	return &event, nil
 }
 
