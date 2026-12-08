@@ -1,0 +1,138 @@
+syntax = "v1"
+
+import "../model.api"
+
+// 视频模块（公开读取）：详情、作者视频、搜索、热门、Feed
+// feeed 与热门、搜索为公开口；发布走 ./video_auth.api
+@server(
+  group: video
+  middleware: RateLimit
+  tags:"video"
+)
+service tiktok-api {
+  // 作者视频列表
+  @handler GetVideoListHandler
+  get /users/:id/videos (GetVideoListRequest) returns (GetVideoListResponse)
+
+  // 搜索视频
+  @handler VideoSearchHandler
+  get /videos/search (VideoSearchRequest) returns (VideoSearchResponse)
+
+  // 热门视频
+  @handler VideoPopularHandler
+  get /videos/popular (VideoPopularRequest) returns (VideoPopularResponse)
+
+  // Feed 视频流
+  @handler GetFeedVideoHandler
+  get /feed-items (FeedVideoRequest) returns (FeedVideoResponse)
+
+  // 播放质量上报
+  @handler ReportPlaybackQoSHandler
+  post /playback-qos-reports (PlaybackQoSReportRequest) returns (PlaybackQoSReportResponse)
+
+  // 埋点事件上报
+  @handler TrackEventHandler
+  post /tracking-events (TrackingEventsRequest) returns (TrackingEventResponse)
+}
+
+type (
+  GetVideoListRequest {
+    UserId   int64 `path:"id"`
+    PageNum  int32 `form:"page_num"`
+    PageSize int32 `form:"page_size"`
+  }
+  GetVideoListResponse {
+    Base   BaseResponse    `json:"base"`
+    Videos []VideoBaseinfo `json:"videos"`
+    Total  int64           `json:"total"`
+  }
+
+  VideoSearchRequest {
+    Keyword  string `form:"keyword"`
+    PageNum  int32 `form:"page_num"`
+    PageSize int32 `form:"page_size"`
+  }
+  VideoSearchResponse {
+    Base   BaseResponse    `json:"base"`
+    Videos []VideoBaseinfo `json:"videos"`
+  }
+
+  VideoPopularRequest {
+    PageNum  int32 `form:"page_num"`
+    PageSize int32 `form:"page_size"`
+  }
+  VideoPopularResponse {
+    Base  BaseResponse `json:"base"`
+    Items []Item       `json:"items"`
+  }
+
+  FeedVideoRequest {
+    LastTime string `form:"last_time,optional"`
+    PageNum  int32  `form:"page_num,optional"`
+    PageSize int32  `form:"page_size,optional"`
+    Scene    string `form:"scene,optional"`
+    Cursor   string `form:"cursor,optional"`
+    Limit    int32  `form:"limit,optional"`
+  }
+  FeedVideoResponse {
+    Base       BaseResponse `json:"base"`
+    Total      int64        `json:"total"`
+    NextCursor string       `json:"next_cursor"`
+    HasMore    bool         `json:"has_more"`
+    Items      []Item       `json:"items"`
+  }
+
+  Item {
+    Videos        VideoBaseinfo `json:"videos"`
+    VideosPopular VideoPopular  `json:"videos_popular"`
+    Author        UserBaseinfo  `json:"author"`
+    Liked         bool          `json:"liked"`
+    Favorited     bool          `json:"favorited"`
+  }
+
+  PlaybackQoSReportRequest {
+    VideoID        int64  `json:"video_id,string" form:"video_id"`
+    IdempotencyKey string `json:"idempotency_key" form:"idempotency_key"`
+    EventType      string `json:"event_type" form:"event_type"`
+    DurationMs     int64  `json:"duration_ms" form:"duration_ms,optional"`
+    PlayedMs       int64  `json:"played_ms" form:"played_ms,optional"`
+    BufferedMs     int64  `json:"buffered_ms" form:"buffered_ms,optional"`
+    StallCount     int32  `json:"stall_count" form:"stall_count,optional"`
+    StallTotalMs   int64  `json:"stall_total_ms" form:"stall_total_ms,optional"`
+    Resolution     string `json:"resolution" form:"resolution,optional"`
+    BitrateKbps    int32  `json:"bitrate_kbps" form:"bitrate_kbps,optional"`
+    Fps            int32  `json:"fps" form:"fps,optional"`
+    ErrorCode      int32  `json:"error_code" form:"error_code,optional"`
+    ErrorMsg       string `json:"error_msg" form:"error_msg,optional"`
+    NetworkType    string `json:"network_type" form:"network_type,optional"`
+    DeviceInfo     string `json:"device_info" form:"device_info,optional"`
+  }
+
+  PlaybackQoSReportResponse {
+    Base BaseResponse `json:"base"`
+  }
+
+  TrackingEventRequest {
+    EventType    string `json:"event_type"`                         // impression / play / progress / complete / comment / follow / share
+    Timestamp    int64  `json:"timestamp,optional"`
+    VideoID      int64  `json:"video_id,string,optional"`
+    Scene        string `json:"scene,optional"`
+    RequestID    string `json:"request_id,optional"`
+    Position     int32  `json:"position,optional"`
+    Progress     int32  `json:"progress,optional"`
+    WatchMs      int64  `json:"watch_ms,optional"`
+    DurationMs   int64  `json:"duration_ms,optional"`
+    CommentID    int64  `json:"comment_id,string,optional"`
+    FollowUserID int64  `json:"follow_user_id,string,optional"`
+    Action       string `json:"action,optional"`                    // follow / unfollow
+    Channel      string `json:"channel,optional"`
+  }
+
+  TrackingEventsRequest {
+    Events []TrackingEventRequest `json:"events"`
+  }
+
+  TrackingEventResponse {
+    Base BaseResponse `json:"base"`
+  }
+)

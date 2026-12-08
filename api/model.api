@@ -1,0 +1,65 @@
+syntax = "v1"
+
+type (
+  BaseResponse {
+    StatusCode int32  `json:"status_code"`
+    StatusMsg  string `json:"status_msg"`
+  }
+
+  UserBaseinfo {
+    UserID     int64  `json:"user_id,string"`
+    Username   string `json:"username"`
+    Password   string `json:"password"`
+    PhotoURL   string `json:"photo_url"`
+    CreatedAt  string `json:"created_at"`
+    UpdatedAt  string `json:"updated_at"`
+    DeletedAt  string `json:"deleted_at"`
+  }
+
+  UserFollow {
+    FollowerID int64 `json:"follower_id,string"`
+    UserID     int64 `json:"user_id,string"`
+    Status     int32  `json:"status"`
+  }
+
+  VideoBaseinfo {
+    VideoID     int64  `json:"video_id,string"`
+    AuthorID    int64  `json:"author_id,string"`
+    VideoURL    string `json:"video_url"`
+    CoverURL    string `json:"cover_url"`
+    Title       string `json:"title"`
+    Description string `json:"description"`
+    CreatedAt   string `json:"created_at"`
+    UpdatedAt   string `json:"updated_at"`
+    DeletedAt   string `json:"deleted_at"`
+   
+  }
+
+  VideoPopular {
+    VideoID        int64  `json:"video_id,string"`
+    VisitCount     int64  `json:"visit_count"`
+    LikeCount      int64  `json:"like_count"`
+    CommentCount   int64  `json:"comment_count"`
+    FavoriteCount  int64  `json:"favorite_count"`
+    HotScore       int64  `json:"hot_score"`
+    CompletionRate int32  `json:"completion_rate"`
+    StallRate      int32  `json:"stall_rate"`
+    ErrorRate      int32  `json:"error_rate"`
+    AvgBitrateKbps int32  `json:"avg_bitrate_kbps"`
+    AvgBufferedMs  int64  `json:"avg_buffered_ms"`
+    AvgStallCount  int32  `json:"avg_stall_count"`
+    ReportCount    int64  `json:"report_count"`
+  }
+
+  CommentBaseinfo {
+    CommentID     int64  `json:"comment_id,string"`
+    UserID        int64  `json:"user_id,string"`
+    VideoID       int64  `json:"video_id,string"`
+    Content       string `json:"content"`
+    CreatedAt     string `json:"created_at"`
+    UpdatedAt     string `json:"updated_at"`
+    DeletedAt     string `json:"deleted_at"`
+    LikeCount     int32  `json:"like_count"`
+    ParentCommentID int64 `json:"parent_comment_id,string"`
+  }
+)
