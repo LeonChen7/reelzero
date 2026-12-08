@@ -3,6 +3,8 @@ package config
 import (
 	"time"
 
+	"go_zero-tiktok/pkg/dbx"
+
 	"github.com/zeromicro/go-zero/core/stores/redis"
 	"github.com/zeromicro/go-zero/zrpc"
 )
@@ -10,6 +12,8 @@ import (
 type Config struct {
 	zrpc.RpcServerConf
 	DataSource string `json:"DataSource"`
+	// DBPool 数据库连接池，可省略（s04 修复）
+	DBPool dbx.PoolConf `json:",optional"`
 
 	// AppRedis 应用 Redis，用于 Feed 候选池（feed:global ZSet）与热度排序（hot:videos ZSet）。
 	AppRedis redis.RedisConf `json:"AppRedis"`

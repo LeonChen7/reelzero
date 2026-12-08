@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"go_zero-tiktok/pkg/dbx"
 	"go_zero-tiktok/pkg/xerr"
 
 	"gorm.io/gorm"
@@ -15,6 +16,11 @@ func CreateUser(ctx context.Context, db *gorm.DB, user *UserBaseinfo) error {
 	}
 
 	if err := db.WithContext(ctx).Create(user).Error; err != nil {
+		// 并发注册同一个用户名：两个请求都通过了 domain 层的“先查后插”，后到的那个撞上 uk_username_status。
+		// 修复前这里统一包成系统错误，用户看到的是「系统繁忙」（s04 修复）
+		if dbx.IsDuplicateKey(err) {
+			return xerr.NewInvalidParam("用户名已存在，请更换后重试")
+		}
 		return xerr.Wrap(err, "create user failed")
 	}
 

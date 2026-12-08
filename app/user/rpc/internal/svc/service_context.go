@@ -4,11 +4,10 @@ import (
 	"go_zero-tiktok/app/user/rpc/internal/config"
 	userrepo "go_zero-tiktok/app/user/rpc/internal/dal/reposity"
 	userdomain "go_zero-tiktok/app/user/rpc/internal/domain"
+	"go_zero-tiktok/pkg/dbx"
 	"go_zero-tiktok/pkg/storage/aliyun"
 
-	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/redis"
-	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -23,8 +22,7 @@ type ServiceContext struct {
 }
 
 func NewServiceContext(c config.Config) *ServiceContext {
-	db, err := gorm.Open(mysql.Open(c.DataSource), &gorm.Config{})
-	logx.Must(err)
+	db := dbx.MustOpen(c.DataSource, c.DBPool) // 配好连接池（s04 修复）
 
 	rdb := redis.MustNewRedis(c.AppRedis)
 	dalRepo := NewRepositories(db)

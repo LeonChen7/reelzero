@@ -8,11 +8,11 @@ import (
 	"go_zero-tiktok/app/interaction/rpc/internal/domain/cache"
 	"go_zero-tiktok/app/interaction/rpc/internal/domain/interaction"
 	"go_zero-tiktok/app/interaction/rpc/internal/domain/worker"
+	"go_zero-tiktok/pkg/dbx"
 	appkafka "go_zero-tiktok/pkg/kafka"
 
 	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/redis"
-	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -33,8 +33,7 @@ type ServiceContext struct {
 
 // NewServiceContext 初始化 interaction RPC 服务上下文。
 func NewServiceContext(c config.Config) *ServiceContext {
-	db, err := gorm.Open(mysql.Open(c.DataSource), &gorm.Config{})
-	logx.Must(err)
+	db := dbx.MustOpen(c.DataSource, c.DBPool) // 配好连接池（s04 修复）
 
 	rdb := redis.MustNewRedis(c.AppRedis)
 

@@ -7,13 +7,13 @@ import (
 	videodomain "go_zero-tiktok/app/video/rpc/internal/domain"
 	feedpkg "go_zero-tiktok/app/video/rpc/internal/domain/feed"
 	"go_zero-tiktok/app/video/rpc/internal/domain/worker"
+	"go_zero-tiktok/pkg/dbx"
 	"go_zero-tiktok/pkg/event"
 	appkafka "go_zero-tiktok/pkg/kafka"
 	"go_zero-tiktok/pkg/storage/aliyun"
 
 	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/redis"
-	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -35,8 +35,7 @@ type ServiceContext struct {
 
 // NewServiceContext 初始化 video RPC 服务上下文。
 func NewServiceContext(c config.Config) *ServiceContext {
-	db, err := gorm.Open(mysql.Open(c.DataSource), &gorm.Config{})
-	logx.Must(err)
+	db := dbx.MustOpen(c.DataSource, c.DBPool) // 配好连接池（s04 修复）
 
 	// 初始化应用 Redis（Feed 候选池 feed:global）
 	rdb := redis.MustNewRedis(c.AppRedis)
