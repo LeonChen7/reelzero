@@ -70,7 +70,7 @@ run-communication-local:
 	$(LOCAL_ENV) ./bin/communication-rpc -f app/communication/rpc/etc/communication.yaml
 
 run-all-local: build-local
-	@echo "Tip: run each service in its own terminal, e.g. 'make run-gateway-local'."
+	bash deploy/scripts/run-local.sh
 
 # Build and quality checks
 gateway-build:
