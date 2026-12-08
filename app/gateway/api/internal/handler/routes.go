@@ -5,6 +5,7 @@ package handler
 
 import (
 	"net/http"
+	"time"
 
 	communication "go_zero-tiktok/app/gateway/api/internal/handler/communication"
 	interaction "go_zero-tiktok/app/gateway/api/internal/handler/interaction"
@@ -232,5 +233,7 @@ func RegisterHandlers(server *rest.Server, serverCtx *svc.ServiceContext) {
 				},
 			}...,
 		),
+		rest.WithTimeout(120000*time.Millisecond),
+		rest.WithMaxBytes(209715200),
 	)
 }

@@ -15,6 +15,15 @@ Auth:
     - /videos/popular     # GET 热门视频
     - /videos/search      # GET 搜索视频
 
+# 按真实客户端 IP 限流（s02 修复）
+RateLimit:
+  Quota: 100
+  PeriodSeconds: 1
+  # 只有来自这些地址的请求才相信 X-Real-IP / X-Forwarded-For（本机 Nginx）
+  TrustedProxies: ["127.0.0.1/32", "::1/128"]
+  # 设置 RATELIMIT_REDIS_HOST 后多个网关副本共享额度；不设则进程内计数
+  RedisHost: "${RATELIMIT_REDIS_HOST}"
+
 UserRpc:
   Etcd:
     Hosts: ["${ETCD_HOSTS}"]

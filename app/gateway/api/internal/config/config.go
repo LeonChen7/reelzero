@@ -17,6 +17,22 @@ type Config struct {
 	Auth             AuthConfig
 	// Kafka 配置，用于异步发送热度分重算事件（解耦 Gateway 与 video.rpc）。
 	Kafka KafkaConfig
+	// RateLimit 按真实客户端 IP 限流。
+	RateLimit RateLimitConfig `json:",optional"`
+}
+
+// RateLimitConfig 限流配置。
+type RateLimitConfig struct {
+	// Quota 每个 IP 每个周期允许的请求数
+	Quota int `json:",default=100"`
+	// PeriodSeconds 周期长度（秒）
+	PeriodSeconds int `json:",default=1"`
+	// TrustedProxies 受信任的反向代理网段；只有来自这些地址的请求才读取 X-Real-IP / X-Forwarded-For
+	TrustedProxies []string `json:",optional"`
+	// RedisHost 非空时用 Redis 计数，多个网关副本共享额度；为空时进程内计数
+	RedisHost string `json:",optional"`
+	RedisType string `json:",default=node"`
+	RedisPass string `json:",optional"`
 }
 
 type AuthConfig struct {

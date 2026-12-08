@@ -12,6 +12,7 @@ import (
 	"go_zero-tiktok/app/video/rpc/videoservice"
 
 	"github.com/zeromicro/go-zero/core/logx"
+	"github.com/zeromicro/go-zero/core/stores/redis"
 	"github.com/zeromicro/go-zero/rest"
 	"github.com/zeromicro/go-zero/zrpc"
 )
@@ -34,7 +35,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		VideoRpc:         videoservice.NewVideoService(zrpc.MustNewClient(c.VideoRpc)),
 		InteractionRpc:   interactionservice.NewInteractionService(zrpc.MustNewClient(c.InteractionRpc)),
 		CommunicationRpc: communicationservice.NewCommunicationService(zrpc.MustNewClient(c.CommunicationRpc)),
-		RateLimit:        middleware.NewRateLimitMiddleware().Handle,
+		RateLimit:        newRateLimit(c.RateLimit),
 	}
 
 	// Kafka 热度分重算事件生产者：未启用或未配置时回退到同步 RPC。
@@ -49,6 +50,22 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	}
 
 	return ctx
+}
+
+// newRateLimit 装配限流中间件：解析受信任代理网段，按需接入 Redis。
+func newRateLimit(c config.RateLimitConfig) rest.Middleware {
+	resolver, err := middleware.NewIPResolver(c.TrustedProxies)
+	logx.Must(err)
+
+	opts := middleware.RateLimitOptions{
+		Quota:         c.Quota,
+		PeriodSeconds: c.PeriodSeconds,
+		Resolver:      resolver,
+	}
+	if c.RedisHost != "" {
+		opts.Store = redis.MustNewRedis(redis.RedisConf{Host: c.RedisHost, Type: c.RedisType, Pass: c.RedisPass})
+	}
+	return middleware.NewRateLimitMiddleware(opts).Handle
 }
 
 // TriggerHotScoreRecalc 触发视频热度分重算（非关键路径）。
