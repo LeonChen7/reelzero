@@ -2,7 +2,7 @@
 
 A short-video platform backend built on [go-zero](https://go-zero.dev): an HTTP gateway, four gRPC microservices and a Next.js web client. It covers five business domains: accounts, videos, interactions, social graph and messaging. The feed is driven by a rule-based recommender that learns from real playback behaviour.
 
-> Built on top of [CutebreadCat/go-zero-tiktok](https://github.com/CutebreadCat/go-zero-tiktok). Thanks for the solid foundation.
+> Inspired and built up from [CutebreadCat/go-zero-tiktok](https://github.com/CutebreadCat/go-zero-tiktok). Thanks for the solid foundation.
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev)
 [![go-zero](https://img.shields.io/badge/go--zero-1.10-blue)](https://go-zero.dev)
