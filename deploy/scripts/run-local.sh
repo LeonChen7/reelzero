@@ -24,6 +24,13 @@ export REDIS_HOST="${REDIS_HOST:-127.0.0.1:6888}"
 export KAFKA_BROKERS="${KAFKA_BROKERS:-127.0.0.1:9092}"
 export ACCESS_SECRET="${ACCESS_SECRET:-your_access_secret}"
 export OTLP_ENDPOINT="${OTLP_ENDPOINT:-localhost:4317}"
+export RATELIMIT_REDIS_HOST="${RATELIMIT_REDIS_HOST:-127.0.0.1:6888}"
+export STORAGE_PROVIDER="${STORAGE_PROVIDER:-s3}"
+export S3_ENDPOINT="${S3_ENDPOINT:-http://127.0.0.1:9000}"
+export S3_ACCESS_KEY="${S3_ACCESS_KEY:-reelzero}"
+export S3_SECRET_KEY="${S3_SECRET_KEY:-reelzero-secret}"
+export S3_BUCKET="${S3_BUCKET:-reelzero}"
+export S3_PUBLIC_BASE_URL="${S3_PUBLIC_BASE_URL:-http://localhost:9000/reelzero}"
 
 cleanup() {
   trap - INT TERM EXIT
