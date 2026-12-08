@@ -9,6 +9,7 @@ import (
 	"go_zero-tiktok/app/communication/rpc/internal/server"
 	"go_zero-tiktok/app/communication/rpc/internal/svc"
 	appLogger "go_zero-tiktok/pkg/logger"
+	"go_zero-tiktok/pkg/xerr"
 
 	"github.com/zeromicro/go-zero/core/conf"
 	"github.com/zeromicro/go-zero/core/service"
@@ -40,6 +41,8 @@ func main() {
 			reflection.Register(grpcServer)
 		}
 	})
+	// 让 CodeError 的业务码穿过 gRPC（s03 修复）
+	s.AddUnaryInterceptors(xerr.UnaryServerInterceptor)
 	appLogger.RegisterLogxBridge()
 	defer s.Stop()
 

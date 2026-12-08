@@ -77,9 +77,12 @@ func Cause(err error) error {
 }
 
 func HandleDaoError(err error, context string) error {
-	var codeErr *CodeError
-	if errors.As(err, &codeErr) {
+	if isCodeError(err) {
 		return err
+	}
+	// 来自下游 RPC 的业务错误：还原业务码（修复前一律变成“系统繁忙”）
+	if codeErr, ok := FromRPCError(err); ok {
+		return codeErr
 	}
 	return &CodeError{Code: ServerBusy, Msg: "系统繁忙", err: pkgerrors.WithMessage(err, context)}
 }
@@ -132,6 +135,10 @@ func HandleError(err error) *ApiResponse {
 	var codeErr *CodeError
 	if errors.As(err, &codeErr) {
 		return codeErr.HandleResponse()
+	}
+	// logic 里直接把 RPC 错误原样 return 的情况
+	if rpcErr, ok := FromRPCError(err); ok {
+		return rpcErr.HandleResponse()
 	}
 
 	fmt.Printf("[UnknownError] err=%+v\n", err)

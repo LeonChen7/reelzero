@@ -5,6 +5,11 @@ Etcd:
   - "${ETCD_HOSTS}"
   Key: video.rpc
 
+# zrpc 服务端默认 2s 超时；上传视频要先收完整个请求再传 OSS，单独放宽（s03 修复）
+MethodTimeouts:
+  - FullMethod: /video.VideoService/PublishVideo
+    Timeout: 120s
+
 DataSource: "root:${MYSQL_PASSWORD}@tcp(${MYSQL_HOST}:${MYSQL_PORT})/gozero-tiktok?charset=utf8mb4&parseTime=True&loc=Local"
 
 # 应用 Redis：Feed 候选池 feed:global ZSet

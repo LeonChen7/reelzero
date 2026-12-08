@@ -12,6 +12,8 @@ import (
 	"go_zero-tiktok/pkg/xerr"
 
 	logger "go_zero-tiktok/pkg/logger"
+
+	"github.com/zeromicro/go-zero/zrpc"
 )
 
 type PublishVideoLogic struct {
@@ -25,6 +27,9 @@ type publishVideoContextKey string
 const (
 	publishVideoFilenameKey publishVideoContextKey = "filename"
 	publishVideoBytesKey    publishVideoContextKey = "video_bytes"
+
+	// publishRPCTimeout 与 video.rpc 的 MethodTimeouts、网关上传接口的 timeout 保持一致
+	publishRPCTimeout = 120 * time.Second
 
 	// fanoutFansPageSize 扇出时拉取粉丝列表的每页大小
 	fanoutFansPageSize = 1000
@@ -68,7 +73,7 @@ func (l *PublishVideoLogic) PublishVideo(req *types.PublishVideoRequest) (resp *
 		Description: req.Description,
 		VideoData:   videoBytes,
 		Filename:    filename,
-	})
+	}, zrpc.WithCallTimeout(publishRPCTimeout)) // 客户端默认 2s 超时，大文件根本传不完（s03 修复）
 	if err != nil {
 		return nil, xerr.HandleDaoError(err, "PublishVideo.CreateVideo")
 	}
