@@ -10,7 +10,7 @@ import (
 	"go_zero-tiktok/pkg/dbx"
 	"go_zero-tiktok/pkg/event"
 	appkafka "go_zero-tiktok/pkg/kafka"
-	"go_zero-tiktok/pkg/storage/aliyun"
+	"go_zero-tiktok/pkg/storage"
 
 	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/redis"
@@ -41,8 +41,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	rdb := redis.MustNewRedis(c.AppRedis)
 
 	// 初始化阿里云配置
-	aliyun.LoadConfig()
-	aliyun.InitClient()
+	storage.Init()
 
 	dalRepo, err := NewRepositories(db, rdb)
 	logx.Must(err)

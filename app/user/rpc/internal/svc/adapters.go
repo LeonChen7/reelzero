@@ -7,7 +7,7 @@ import (
 
 	"go_zero-tiktok/app/user/rpc/internal/domain/mfa"
 	"go_zero-tiktok/pkg/jwt"
-	"go_zero-tiktok/pkg/storage/aliyun"
+	"go_zero-tiktok/pkg/storage"
 
 	"github.com/zeromicro/go-zero/core/stores/redis"
 )
@@ -59,9 +59,9 @@ func (a *MfaAdapter) GenerateSecret(ctx context.Context, userID int64) (string, 
 type StorageAdapter struct{}
 
 func (a *StorageAdapter) DeleteFile(objectKey string) error {
-	return aliyun.DeleteFile(objectKey)
+	return storage.DeleteFile(objectKey)
 }
 
 func (a *StorageAdapter) UploadFile(reader io.Reader, objectKey string) (string, error) {
-	return aliyun.UploadBytes(reader, objectKey)
+	return storage.UploadBytes(reader, objectKey)
 }

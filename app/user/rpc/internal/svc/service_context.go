@@ -5,7 +5,7 @@ import (
 	userrepo "go_zero-tiktok/app/user/rpc/internal/dal/reposity"
 	userdomain "go_zero-tiktok/app/user/rpc/internal/domain"
 	"go_zero-tiktok/pkg/dbx"
-	"go_zero-tiktok/pkg/storage/aliyun"
+	"go_zero-tiktok/pkg/storage"
 
 	"github.com/zeromicro/go-zero/core/stores/redis"
 	"gorm.io/gorm"
@@ -27,8 +27,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 	rdb := redis.MustNewRedis(c.AppRedis)
 	dalRepo := NewRepositories(db)
 
-	aliyun.LoadConfig()
-	aliyun.InitClient()
+	storage.Init()
 
 	tokenAdapter := &TokenAdapter{}
 	mfaAdapter := &MfaAdapter{}

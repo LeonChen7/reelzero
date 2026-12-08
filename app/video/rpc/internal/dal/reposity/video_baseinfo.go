@@ -10,7 +10,7 @@ import (
 
 	videobasetable "go_zero-tiktok/app/video/rpc/internal/dal/tables/video_baseinfo"
 	"go_zero-tiktok/pkg/contract"
-	"go_zero-tiktok/pkg/storage/aliyun"
+	"go_zero-tiktok/pkg/storage"
 	myutils "go_zero-tiktok/pkg/utils"
 
 	pkgerrors "github.com/pkg/errors"
@@ -238,10 +238,10 @@ func (r *VideoBaseinfoRepo) GetVideoPublishAt(ctx context.Context, videoID int64
 }
 
 func (r *VideoBaseinfoRepo) VideoToResponse(video *videobasetable.VideoBaseinfo) types.VideoBaseinfo {
-	videoURL := aliyun.BuildURL(video.VideoObjectKey)
+	videoURL := storage.BuildURL(video.VideoObjectKey)
 	coverURL := ""
 	if video.CoverObjectKey != "" {
-		coverURL = aliyun.BuildURL(video.CoverObjectKey)
+		coverURL = storage.BuildURL(video.CoverObjectKey)
 	}
 
 	return types.VideoBaseinfo{
