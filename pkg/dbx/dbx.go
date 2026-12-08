@@ -58,6 +58,7 @@ func (c PoolConf) WithDefaults() PoolConf {
 func MustOpen(dsn string, pool PoolConf) *gorm.DB {
 	db, err := gorm.Open(mysqldriver.Open(dsn), &gorm.Config{})
 	logx.Must(err)
+	logx.Must(db.Use(tracingPlugin{}))
 	sqlDB, err := db.DB()
 	logx.Must(err)
 

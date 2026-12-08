@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"go_zero-tiktok/app/gateway/api/internal/xray"
 	appLogger "go_zero-tiktok/pkg/logger"
 	"go_zero-tiktok/pkg/xerr"
 
@@ -76,6 +77,7 @@ func (m *RateLimitMiddleware) Handle(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ip := m.resolver.ClientIP(r)
 		if !m.allow(r.Context(), ip) {
+			xray.RateLimited.Inc()
 			w.Header().Set("Retry-After", strconv.Itoa(m.period))
 			httpx.WriteJsonCtx(r.Context(), w, http.StatusTooManyRequests,
 				xerr.HandleError(xerr.New(TooManyRequests, "请求过于频繁，请稍后再试")))

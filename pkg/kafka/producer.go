@@ -9,6 +9,9 @@ import (
 	"go_zero-tiktok/pkg/xerr"
 
 	"github.com/segmentio/kafka-go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 // producerErrQueueSize 异步写失败错误通道缓冲大小。
@@ -109,10 +112,23 @@ func (k *Producer) SendMessage(ctx context.Context, m *Event) error {
 		return xerr.Wrap(err, "Producer.SendMessage.Marshal")
 	}
 
+	// A producer span, plus the trace context in the message headers, so the
+	// consumer's work shows up in the same trace as the request that caused it.
+	ctx, span := tracer.Start(ctx, "kafka.produce "+k.writer.Topic,
+		oteltrace.WithSpanKind(oteltrace.SpanKindProducer),
+		oteltrace.WithAttributes(attribute.String("messaging.system", "kafka"),
+			attribute.String("messaging.destination.name", k.writer.Topic)))
+	defer span.End()
+
 	err = k.writer.WriteMessages(ctx, kafka.Message{
-		Key:   m.Msg.Key,
-		Value: payload,
+		Key:     m.Msg.Key,
+		Value:   payload,
+		Headers: injectTraceHeaders(ctx),
 	})
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
 	// 诊断：异步模式下 WriteMessages 通常返回 nil（仅入缓冲），但若 broker 不可达/连接失败会在此报错。
 	// 显式打日志，便于联调时确认是否真的发送失败。
 	if err != nil {
