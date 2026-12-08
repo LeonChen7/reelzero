@@ -240,7 +240,7 @@ type LikeVideoResponse struct {
 type LoginRequest struct {
 	Username string `form:"username"`
 	Password string `form:"password"`
-	MfaCode  string `form:"mfa_code"`
+	MfaCode  string `form:"mfa_code,optional"`
 }
 
 type LoginResponse struct {

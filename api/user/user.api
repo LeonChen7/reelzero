@@ -36,7 +36,8 @@ type (
   LoginRequest {
     Username string `form:"username"`
     Password string `form:"password"`
-    MfaCode  string `form:"mfa_code"`
+    // 没开 MFA 的用户不传或传空串；go-zero 解析表单时会丢掉空值，所以必须标 optional
+    MfaCode  string `form:"mfa_code,optional"`
   }
   LoginResponse {
     Base         BaseResponse `json:"base"`
