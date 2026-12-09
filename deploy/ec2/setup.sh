@@ -100,7 +100,9 @@ step "infrastructure"
 "${COMPOSE[@]}" up -d etcd mysql redis kafka jaeger
 echo -n "waiting for MySQL"
 for i in $(seq 1 60); do
-  "${COMPOSE[@]}" exec -T mysql mysqladmin ping -uroot -p"$MYSQL_PASSWORD" --silent >/dev/null 2>&1 && break
+  # Ping over TCP: on first start the image runs a temporary socket-only server
+  # for initialisation, which answers a socket ping before the real one listens.
+  "${COMPOSE[@]}" exec -T mysql mysqladmin ping -h 127.0.0.1 --protocol=tcp -uroot -p"$MYSQL_PASSWORD" --silent >/dev/null 2>&1 && break
   echo -n "."; sleep 2
 done
 echo
