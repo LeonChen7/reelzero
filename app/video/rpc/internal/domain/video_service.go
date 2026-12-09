@@ -173,6 +173,53 @@ func (s *VideoService) RecalculateHotScore(ctx context.Context, videoID int64) e
 	return s.feedRepo.RefreshHotScore(ctx, videoID, score, time.Now())
 }
 
+// RefreshHotScores 按当前时间重算热门榜前 limit 个视频的热度分（s09）。
+//
+// 热度公式里有“发布了多少小时”，分数本该随时间不断下降；但修复前只在点赞、播放这类事件发生时才重算，
+// 一个昨天很火、今天没人碰的视频会一直保持昨天的高分，压在今天的新视频上面。由 HotScoreCleaner 定时调用。
+// 返回重算了多少个。
+func (s *VideoService) RefreshHotScores(ctx context.Context, limit int) (int, error) {
+	if s.feedRepo == nil || s.hotScoreCalculator == nil || limit <= 0 {
+		return 0, nil
+	}
+	indexes, err := s.feedRepo.GetHotVideosByCursor(ctx, 0, 0, limit)
+	if err != nil || len(indexes) == 0 {
+		return 0, err
+	}
+	// 分批：一次 IN 查询、一次 pipeline 不超过 hotRefreshBatch 个
+	done := 0
+	for start := 0; start < len(indexes); start += hotRefreshBatch {
+		end := min(start+hotRefreshBatch, len(indexes))
+		ids := make([]int64, 0, end-start)
+		for _, idx := range indexes[start:end] {
+			ids = append(ids, idx.VideoID)
+		}
+		videos, err := s.videoRepo.GetVideosByIDs(ctx, ids)
+		if err != nil {
+			return done, err
+		}
+		populars, err := s.popularRepo.GetPopularVideosByIDs(ctx, ids)
+		if err != nil {
+			return done, err
+		}
+		scores := make(map[int64]int64, len(videos))
+		for _, v := range videos {
+			p, ok := populars[v.VideoID]
+			if !ok {
+				p = types.VideoPopular{VideoID: v.VideoID}
+			}
+			scores[v.VideoID] = s.hotScoreCalculator.Compute(p, time.UnixMilli(v.PublishedAtMs))
+		}
+		if err := s.feedRepo.SetHotScores(ctx, scores); err != nil {
+			return done, err
+		}
+		done += len(scores)
+	}
+	return done, nil
+}
+
+const hotRefreshBatch = 500
+
 // RecordVisit 记录视频访问量与热度分。
 // 若配置了访问事件生产者，则通过 Kafka 异步化（业务代码不创建 goroutine）；
 // 否则同步执行 IncreaseVideoVisitCount 作为兜底。
@@ -188,13 +235,6 @@ func (s *VideoService) RecordVisit(ctx context.Context, videoID int64) {
 	}
 	if err := s.IncreaseVideoVisitCount(ctx, videoID, 1); err != nil {
 		logx.Errorf("record visit failed for video %d: %v", videoID, err)
-	}
-}
-
-// recordVisits 批量记录访问量。
-func (s *VideoService) recordVisits(ctx context.Context, videos []types.VideoBaseinfo) {
-	for _, video := range videos {
-		s.RecordVisit(ctx, video.VideoID)
 	}
 }
 
@@ -251,24 +291,15 @@ func (s *VideoService) mergeQoSMetrics(ctx context.Context, populars []types.Vid
 	return nil
 }
 
-// SearchVideos 搜索视频并记录访问量
+// SearchVideos 搜索视频。
+// 访问量不在这里记：出现在搜索结果里不等于被看了，真正的播放由前端上报的 VideoPlay 埋点计数（s09）。
 func (s *VideoService) SearchVideos(ctx context.Context, keyword string, pageNum, pageSize int32) ([]types.VideoBaseinfo, int64, error) {
-	videos, total, err := s.videoRepo.SearchVideosByKeyword(ctx, keyword, pageNum, pageSize)
-	if err != nil {
-		return nil, 0, err
-	}
-	s.recordVisits(ctx, videos)
-	return videos, total, nil
+	return s.videoRepo.SearchVideosByKeyword(ctx, keyword, pageNum, pageSize)
 }
 
-// GetVideosByAuthor 获取作者视频列表并记录访问量
+// GetVideosByAuthor 获取作者视频列表。访问量同样不在这里记（s09）。
 func (s *VideoService) GetVideosByAuthor(ctx context.Context, authorID int64, pageNum, pageSize int32) ([]types.VideoBaseinfo, int64, error) {
-	videos, total, err := s.videoRepo.GetVideosByAuthorID(ctx, authorID, pageNum, pageSize)
-	if err != nil {
-		return nil, 0, err
-	}
-	s.recordVisits(ctx, videos)
-	return videos, total, nil
+	return s.videoRepo.GetVideosByAuthorID(ctx, authorID, pageNum, pageSize)
 }
 
 // GetFeedVideos 获取 Feed 流。viewerID 为当前浏览用户（<=0 表示无登录态，仅看全站候选池）。
@@ -280,11 +311,7 @@ func (s *VideoService) GetFeedVideos(ctx context.Context, viewerID int64, scene,
 		return nil, err
 	}
 
-	result, err := strategy.GetFeed(ctx, viewerID, cursor, limit)
-	if err != nil {
-		return nil, err
-	}
-
-	s.recordVisits(ctx, result.Videos)
-	return result, nil
+	// 修复前这里会给这一页的每个视频访问量 +1：视频只是出现在列表里，就算被“访问”了一次。
+	// 访问量又是热度分的主要来源，于是越常被列出来的视频越热、越热越常被列出来（s09）。
+	return strategy.GetFeed(ctx, viewerID, cursor, limit)
 }

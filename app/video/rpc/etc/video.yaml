@@ -53,6 +53,7 @@ Hot:
   CleanupInterval: 24h    # 清理任务间隔
   Window: 24h             # 滑动窗口：超过该时长未活跃则清理
   KeepTopN: 10000         # 保留热度榜 Top N
+  RefreshInterval: 10m    # 按当前时间重算榜上热度分的间隔
 
 # 推荐策略配置
 Recommend:

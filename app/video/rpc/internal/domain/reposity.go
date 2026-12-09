@@ -77,12 +77,10 @@ type StorageProvider interface {
 // ISeenRepo 用户曝光记录访问接口：记录用户已刷到的视频，用于推荐去重。
 // 使用 Redis ZSet 存储，member=video_id，score=曝光时间戳，支持按时间 TTL 淘汰和容量控制。
 type ISeenRepo interface {
-	// IsSeen 判断指定视频是否已被用户曝光。
-	IsSeen(ctx context.Context, userID, videoID int64) (bool, error)
-	// MarkSeen 批量标记视频为用户已曝光。
+	// SeenAmong 返回 videoIDs 中已被用户曝光过的那些，一次往返（s09）。
+	SeenAmong(ctx context.Context, userID int64, videoIDs []int64) (map[int64]bool, error)
+	// MarkSeen 批量标记视频为用户已曝光，同时按保留时长和容量裁剪。
 	MarkSeen(ctx context.Context, userID int64, videoIDs []int64) error
-	// Cleanup 清理过期和超出容量限制的曝光记录。
-	Cleanup(ctx context.Context, userID int64, ttl time.Duration, maxSize int) error
 }
 
 // IFeedRepo Feed 索引访问接口：全站候选池（feed:global）+ 关注流收件箱（feed:inbox:{uid}）。
@@ -113,4 +111,6 @@ type IFeedRepo interface {
 	GetHotVideosByCursor(ctx context.Context, cursorScore, cursorVideoID int64, limit int) ([]types.FeedIndex, error)
 	// CleanupExpiredHotVideos 清理超过 cutoffMs 未活跃的成员，并只保留 Top keepTopN。
 	CleanupExpiredHotVideos(ctx context.Context, cutoffMs int64, keepTopN int) error
+	// SetHotScores 覆盖已在热门榜里的视频的热度分，不新增成员、不动活跃时间（定时重算用）。
+	SetHotScores(ctx context.Context, scores map[int64]int64) error
 }

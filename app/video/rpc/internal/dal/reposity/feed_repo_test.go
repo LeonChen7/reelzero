@@ -212,3 +212,49 @@ func idsOf(xs []types.FeedIndex) []int64 {
 	}
 	return out
 }
+
+// L-s09-hot-trim：修复前删的是 rank keepTopN 到末尾（rank 按分数升序），也就是热度最高的那些。
+func TestCleanupKeepsTheHottest(t *testing.T) {
+	repo, mr := newFeedRepo(t)
+	ctx := context.Background()
+	now := time.Now()
+	for id := int64(1); id <= 10; id++ {
+		if err := repo.RefreshHotScore(ctx, id, id*100, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.CleanupExpiredHotVideos(ctx, now.Add(-time.Hour).UnixMilli(), 3); err != nil {
+		t.Fatal(err)
+	}
+	hot, _ := mr.ZMembers(hotVideosKey)
+	active, _ := mr.ZMembers(hotVideosActivityKey)
+	if len(hot) != 3 || hot[0] != "8" || hot[2] != "10" {
+		t.Fatalf("hot:videos kept %v, want [8 9 10]", hot)
+	}
+	if len(active) != 3 {
+		t.Fatalf("activity set kept %v, want the same 3 videos", active)
+	}
+	for _, m := range active {
+		if m != "8" && m != "9" && m != "10" {
+			t.Fatalf("activity set kept %v, out of sync with hot:videos", active)
+		}
+	}
+}
+
+// SetHotScores 只更新已在榜上的，不把已经清理掉的视频加回来。
+func TestSetHotScoresOnlyUpdatesMembers(t *testing.T) {
+	repo, mr := newFeedRepo(t)
+	ctx := context.Background()
+	if err := repo.RefreshHotScore(ctx, 1, 5000, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetHotScores(ctx, map[int64]int64{1: 1200, 2: 9999}); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := mr.ZScore(hotVideosKey, "1"); s != 1200 {
+		t.Fatalf("video 1 score = %v, want 1200", s)
+	}
+	if members, _ := mr.ZMembers(hotVideosKey); len(members) != 1 {
+		t.Fatalf("hot:videos = %v, video 2 must not be added", members)
+	}
+}

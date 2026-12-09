@@ -13,14 +13,16 @@ import (
 
 // RecommendConfig 推荐策略配置。
 type RecommendConfig struct {
-	// 召回倍数：每路召回 limit * FetchFactor 条候选
+	// 召回倍数：每路召回 limit * FetchFactor 条没看过的候选
 	FetchFactor int
 	// 单作者每页最大重复次数
 	MaxAuthorRepeat int
-	// 曝光记录 TTL
+	// 曝光记录 TTL（由 FeedSeenRepo 使用）
 	SeenTTL time.Duration
-	// 曝光记录最大容量
+	// 曝光记录最大容量（由 FeedSeenRepo 使用）
 	SeenMaxSize int
+	// MaxScanPerSource 每一路召回最多往下翻多少条，找不够没看过的就停（s09）
+	MaxScanPerSource int
 	// 打分权重
 	Weights ScorerWeights
 }
@@ -28,11 +30,12 @@ type RecommendConfig struct {
 // DefaultRecommendConfig 返回默认推荐配置。
 func DefaultRecommendConfig() RecommendConfig {
 	return RecommendConfig{
-		FetchFactor:     3,
-		MaxAuthorRepeat: 2,
-		SeenTTL:         7 * 24 * time.Hour,
-		SeenMaxSize:     5000,
-		Weights:         DefaultScorerWeights(),
+		FetchFactor:      3,
+		MaxAuthorRepeat:  2,
+		SeenTTL:          7 * 24 * time.Hour,
+		SeenMaxSize:      5000,
+		MaxScanPerSource: 300,
+		Weights:          DefaultScorerWeights(),
 	}
 }
 
@@ -42,7 +45,7 @@ type recommendCandidate struct {
 	popular  types.VideoPopular
 	score    int64
 	followed bool
-	source   string // inbox / hot / global / fallback
+	source   string // inbox / hot / global / mysql / replay
 }
 
 // RecommendStrategy 推荐策略：融合关注/热门/时间线三路召回，规则打分，去重打散。
@@ -54,6 +57,8 @@ type RecommendStrategy struct {
 	seenRepo    domainSeenRepo
 	scorer      *Scorer
 	config      RecommendConfig
+	// timeline 未登录时的退路：没有曝光记录就没法去重，按时间线分页
+	timeline *TimelineStrategy
 }
 
 // NewRecommendStrategy 创建推荐策略。
@@ -65,17 +70,21 @@ func NewRecommendStrategy(
 	seenRepo domainSeenRepo,
 	config RecommendConfig,
 ) *RecommendStrategy {
+	def := DefaultRecommendConfig()
 	if config.FetchFactor <= 0 {
-		config.FetchFactor = DefaultRecommendConfig().FetchFactor
+		config.FetchFactor = def.FetchFactor
 	}
 	if config.MaxAuthorRepeat <= 0 {
-		config.MaxAuthorRepeat = DefaultRecommendConfig().MaxAuthorRepeat
+		config.MaxAuthorRepeat = def.MaxAuthorRepeat
 	}
 	if config.SeenTTL <= 0 {
-		config.SeenTTL = DefaultRecommendConfig().SeenTTL
+		config.SeenTTL = def.SeenTTL
 	}
 	if config.SeenMaxSize <= 0 {
-		config.SeenMaxSize = DefaultRecommendConfig().SeenMaxSize
+		config.SeenMaxSize = def.SeenMaxSize
+	}
+	if config.MaxScanPerSource <= 0 {
+		config.MaxScanPerSource = def.MaxScanPerSource
 	}
 
 	return &RecommendStrategy{
@@ -86,6 +95,7 @@ func NewRecommendStrategy(
 		seenRepo:    seenRepo,
 		scorer:      NewScorer(config.Weights),
 		config:      config,
+		timeline:    NewTimelineStrategy(videoRepo, popularRepo, feedRepo),
 	}
 }
 
@@ -94,43 +104,54 @@ func (s *RecommendStrategy) Name() string {
 	return "recommend"
 }
 
-// GetFeed 读取推荐 Feed 一页。
+// GetFeed 读取推荐 Feed 一页：从三路召回里找出这个用户**没看过**的视频，打分、打散，取前 limit 个。
+//
+// 翻页靠曝光记录而不是游标（s09）：每返回一页就把这些视频记为已曝光，下一页自然不会再出现。
+// 修复前是“按推荐分过滤掉比游标分数高的”，而推荐分里有时效分、每次请求都在变；
+// 因为同作者打散而被跳过的高分视频，下一页也会因为分数比游标高而被永远过滤掉。
+// 返回的 NextCursor 只是一个“这是续页”的标记，内容不再参与过滤。
 func (s *RecommendStrategy) GetFeed(ctx context.Context, viewerID int64, cursor string, limit int32) (*Result, error) {
 	if limit <= 0 || limit > 100 {
 		return nil, xerr.NewInvalidParam("每页数量必须在1-100之间")
 	}
+	if _, err := DecodeRecommendCursor(cursor); err != nil {
+		return nil, err
+	}
+	if viewerID <= 0 {
+		return s.timeline.GetFeed(ctx, viewerID, cursor, limit)
+	}
+	continuation := cursor != ""
 
-	parsedCursor, err := DecodeRecommendCursor(cursor)
+	// 1. 多源召回：每一路往下翻，直到凑够没看过的候选或者翻到上限
+	want := int(limit) * s.config.FetchFactor
+	if want < int(limit)*2 {
+		want = int(limit) * 2
+	}
+	candidates, seenOnes, err := s.recall(ctx, viewerID, want)
 	if err != nil {
 		return nil, err
 	}
 
-	// 1. 多源召回
-	candidates, err := s.recall(ctx, viewerID, limit)
-	if err != nil {
-		return nil, err
-	}
+	// 2. 打分、排序、同作者打散
+	selected := s.rerank(s.rank(ctx, candidates), nil, limit)
 
-	// 2. 粗排打分
-	scored := s.score(ctx, candidates, viewerID)
-
-	// 3. 按推荐分倒序（同分按 video_id 降序，保证顺序稳定）
-	sort.SliceStable(scored, func(i, j int) bool {
-		if scored[i].score != scored[j].score {
-			return scored[i].score > scored[j].score
-		}
-		return scored[i].video.VideoID > scored[j].video.VideoID
-	})
-
-	// 4. 去重 + 打散 + 截断
-	selected := s.rerank(ctx, viewerID, scored, parsedCursor, limit)
-
-	// 5. 补量兜底
+	// 3. Redis 的几路都不够：从 MySQL 里按时间往前找没看过的
 	if len(selected) < int(limit) {
-		selected = s.fallback(ctx, viewerID, selected, parsedCursor, limit)
+		selected = s.fillFromMySQL(ctx, viewerID, selected, limit)
 	}
 
-	// 6. 构造返回
+	// 4. 全都看过了。首页不留空，把看过的按推荐分重新放一遍；续页就到此为止
+	replayed := false
+	if len(selected) == 0 && !continuation && len(seenOnes) > 0 {
+		replay, err := s.hydrate(ctx, seenOnes)
+		if err != nil {
+			return nil, err
+		}
+		selected = s.rerank(s.rank(ctx, replay), nil, limit)
+		replayed = true
+	}
+
+	// 5. 构造返回
 	videos := make([]types.VideoBaseinfo, 0, len(selected))
 	populars := make([]types.VideoPopular, 0, len(selected))
 	seenVideoIDs := make([]int64, 0, len(selected))
@@ -140,127 +161,175 @@ func (s *RecommendStrategy) GetFeed(ctx context.Context, viewerID int64, cursor 
 		seenVideoIDs = append(seenVideoIDs, c.video.VideoID)
 	}
 
-	// 7. 写入曝光记录（失败不阻断主链路）
-	if s.seenRepo != nil && viewerID > 0 && len(seenVideoIDs) > 0 {
+	// 6. 写入曝光记录（失败不阻断主链路）
+	if s.seenRepo != nil && len(seenVideoIDs) > 0 {
 		if err := s.seenRepo.MarkSeen(ctx, viewerID, seenVideoIDs); err != nil {
 			logx.Errorf("mark seen failed for user %d: %v", viewerID, err)
 		}
 	}
 
-	// 8. 构造游标
 	var nextCursor string
 	if len(selected) > 0 {
 		last := selected[len(selected)-1]
-		nextCursor = EncodeRecommendCursor(&RecommendCursor{
-			Score:   last.score,
-			VideoID: last.video.VideoID,
-		})
+		nextCursor = EncodeRecommendCursor(&RecommendCursor{Score: last.score, VideoID: last.video.VideoID})
 	}
-
-	// hasMore：取满 limit 且打分队列里还有未被选中的候选，则认为有下一页
-	hasMore := len(selected) == int(limit) && len(scored) > len(selected)
 
 	return &Result{
 		Videos:     videos,
 		Populars:   populars,
 		NextCursor: nextCursor,
-		HasMore:    hasMore,
-		Total:      int64(len(videos)),
+		// 取满了才可能还有；重放看过的那一页之后不再继续
+		HasMore: !replayed && len(selected) == int(limit),
+		Total:   int64(len(videos)),
 	}, nil
 }
 
-// recall 多源召回候选。
-func (s *RecommendStrategy) recall(ctx context.Context, viewerID int64, limit int32) ([]recommendCandidate, error) {
-	fetchCount := int(limit) * s.config.FetchFactor
-	if fetchCount < int(limit)*2 {
-		fetchCount = int(limit) * 2
+// recall 三路召回，返回没看过的候选，以及途中遇到的看过的索引（全都看过时用来重放）。
+func (s *RecommendStrategy) recall(ctx context.Context, viewerID int64, want int) ([]recommendCandidate, []types.FeedIndex, error) {
+	if s.feedRepo == nil {
+		return nil, nil, nil
 	}
-
 	sources := []struct {
-		name    string
-		indexes []types.FeedIndex
+		name  string
+		fetch func(beforeScore, beforeID int64, n int) ([]types.FeedIndex, error)
 	}{
-		{name: "inbox"},
-		{name: "hot"},
-		{name: "global"},
+		{"inbox", func(bs, bid int64, n int) ([]types.FeedIndex, error) {
+			return s.feedRepo.GetUserInbox(ctx, viewerID, bs, bid, n)
+		}},
+		{"hot", func(bs, bid int64, n int) ([]types.FeedIndex, error) {
+			return s.feedRepo.GetHotVideosByCursor(ctx, bs, bid, n)
+		}},
+		{"global", func(bs, bid int64, n int) ([]types.FeedIndex, error) {
+			return s.feedRepo.GetGlobalPool(ctx, bs, bid, n)
+		}},
 	}
 
-	// 关注流召回
-	if viewerID > 0 && s.feedRepo != nil {
-		inbox, err := s.feedRepo.GetUserInbox(ctx, viewerID, 0, 0, fetchCount)
-		if err != nil {
-			logx.Errorf("recommend recall inbox failed: %v", err)
-		} else {
-			sources[0].indexes = inbox
-		}
-	}
-
-	// 热门池召回
-	if s.feedRepo != nil {
-		hot, err := s.feedRepo.GetHotVideosByCursor(ctx, 0, 0, fetchCount)
-		if err != nil {
-			logx.Errorf("recommend recall hot failed: %v", err)
-		} else {
-			sources[1].indexes = hot
-		}
-	}
-
-	// 全站时间线召回
-	if s.feedRepo != nil {
-		global, err := s.feedRepo.GetGlobalPool(ctx, 0, 0, fetchCount)
-		if err != nil {
-			logx.Errorf("recommend recall global failed: %v", err)
-		} else {
-			sources[2].indexes = global
-		}
-	}
-
-	// 合并索引并记录来源
-	sourceMap := make(map[int64]string)
-	allIndexes := make([]types.FeedIndex, 0, fetchCount*3)
+	sourceOf := make(map[int64]string)
+	var order []int64
+	var seenOnes []types.FeedIndex
+	seenSeen := make(map[int64]bool)
 	for _, src := range sources {
-		for _, idx := range src.indexes {
-			// 优先保留第一次出现的来源（inbox 优先级最高）
-			if _, ok := sourceMap[idx.VideoID]; !ok {
-				sourceMap[idx.VideoID] = src.name
+		unseen, seen := s.scanUnseen(ctx, viewerID, src.name, src.fetch, want)
+		for _, idx := range unseen {
+			// 先出现的来源优先（inbox 最高），关注加权靠它判断
+			if _, ok := sourceOf[idx.VideoID]; !ok {
+				sourceOf[idx.VideoID] = src.name
+				order = append(order, idx.VideoID)
 			}
-			allIndexes = append(allIndexes, idx)
+		}
+		for _, idx := range seen {
+			if !seenSeen[idx.VideoID] && len(seenOnes) < want {
+				seenSeen[idx.VideoID] = true
+				seenOnes = append(seenOnes, idx)
+			}
 		}
 	}
+	if len(order) == 0 {
+		return nil, seenOnes, nil
+	}
 
-	// 去重 video_id
-	seen := make(map[int64]struct{}, len(allIndexes))
-	uniqueIDs := make([]int64, 0, len(allIndexes))
-	for _, idx := range allIndexes {
-		if _, ok := seen[idx.VideoID]; ok {
-			continue
+	videos, err := s.videoRepo.GetVideosByIDs(ctx, order)
+	if err != nil {
+		return nil, nil, err
+	}
+	candidates := make([]recommendCandidate, 0, len(videos))
+	for _, v := range videos {
+		candidates = append(candidates, recommendCandidate{video: v, source: sourceOf[v.VideoID]})
+	}
+	return candidates, seenOnes, nil
+}
+
+// scanUnseen 沿着一路召回往下翻，每一页用一次往返查出哪些看过，直到凑够 want 个没看过的、
+// 这一路翻完，或者翻过 MaxScanPerSource 条（s09）。
+//
+// 修复前每一路只取最前面的 limit*3 条，再逐个判断有没有看过。看过的越多，剩下的越少；
+// 用户把这 3 路最前面的那几十个看完，推荐就空了，哪怕库里还有几千个没看过的视频。
+func (s *RecommendStrategy) scanUnseen(
+	ctx context.Context,
+	viewerID int64,
+	name string,
+	fetch func(beforeScore, beforeID int64, n int) ([]types.FeedIndex, error),
+	want int,
+) (unseen, seen []types.FeedIndex) {
+	pageSize := max(want, 50)
+	var beforeScore, beforeID int64
+	for scanned := 0; scanned < s.config.MaxScanPerSource; {
+		n := min(pageSize, s.config.MaxScanPerSource-scanned)
+		page, err := fetch(beforeScore, beforeID, n)
+		if err != nil {
+			logx.Errorf("recommend recall %s failed: %v", name, err)
+			return unseen, seen
 		}
-		seen[idx.VideoID] = struct{}{}
-		uniqueIDs = append(uniqueIDs, idx.VideoID)
-	}
+		if len(page) == 0 {
+			return unseen, seen
+		}
+		scanned += len(page)
 
-	if len(uniqueIDs) == 0 {
-		return nil, nil
+		ids := make([]int64, 0, len(page))
+		for _, idx := range page {
+			ids = append(ids, idx.VideoID)
+		}
+		seenSet := s.seenAmong(ctx, viewerID, ids)
+		for _, idx := range page {
+			if seenSet[idx.VideoID] {
+				seen = append(seen, idx)
+			} else {
+				unseen = append(unseen, idx)
+			}
+		}
+		if len(unseen) >= want || len(page) < n {
+			return unseen, seen
+		}
+		last := page[len(page)-1]
+		beforeScore, beforeID = last.Score, last.VideoID
 	}
+	return unseen, seen
+}
 
-	// 水合视频信息
-	videos, err := s.videoRepo.GetVideosByIDs(ctx, uniqueIDs)
+// seenAmong 一次往返查出 ids 里看过的。Redis 出错时当作都没看过：宁可重复，不要空页。
+func (s *RecommendStrategy) seenAmong(ctx context.Context, viewerID int64, ids []int64) map[int64]bool {
+	if s.seenRepo == nil || viewerID <= 0 || len(ids) == 0 {
+		return nil
+	}
+	seen, err := s.seenRepo.SeenAmong(ctx, viewerID, ids)
+	if err != nil {
+		logx.Errorf("check seen failed for user %d: %v", viewerID, err)
+		return nil
+	}
+	return seen
+}
+
+// hydrate 把索引变成候选（重放看过的视频时用）。
+func (s *RecommendStrategy) hydrate(ctx context.Context, indexes []types.FeedIndex) ([]recommendCandidate, error) {
+	ids := make([]int64, 0, len(indexes))
+	for _, idx := range indexes {
+		ids = append(ids, idx.VideoID)
+	}
+	videos, err := s.videoRepo.GetVideosByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-
-	candidates := make([]recommendCandidate, 0, len(videos))
+	out := make([]recommendCandidate, 0, len(videos))
 	for _, v := range videos {
-		candidates = append(candidates, recommendCandidate{
-			video:  v,
-			source: sourceMap[v.VideoID],
-		})
+		out = append(out, recommendCandidate{video: v, source: "replay"})
 	}
-	return candidates, nil
+	return out, nil
+}
+
+// rank 批量打分并按推荐分倒序排（同分按 video_id 降序，保证顺序稳定）。
+func (s *RecommendStrategy) rank(ctx context.Context, candidates []recommendCandidate) []recommendCandidate {
+	scored := s.score(ctx, candidates)
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		return scored[i].video.VideoID > scored[j].video.VideoID
+	})
+	return scored
 }
 
 // score 批量打分。
-func (s *RecommendStrategy) score(ctx context.Context, candidates []recommendCandidate, viewerID int64) []recommendCandidate {
+func (s *RecommendStrategy) score(ctx context.Context, candidates []recommendCandidate) []recommendCandidate {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -292,6 +361,7 @@ func (s *RecommendStrategy) score(ctx context.Context, candidates []recommendCan
 	for i := range candidates {
 		c := &candidates[i]
 		c.popular = populars[c.video.VideoID]
+		c.popular.VideoID = c.video.VideoID
 		c.popular.VideoQoSMetrics = qosMetrics[c.video.VideoID]
 		// inbox 来源的视频作者视为已关注
 		c.followed = c.source == "inbox"
@@ -301,105 +371,65 @@ func (s *RecommendStrategy) score(ctx context.Context, candidates []recommendCan
 	return result
 }
 
-// rerank 去重 + 打散 + 截断。
-func (s *RecommendStrategy) rerank(ctx context.Context, viewerID int64, scored []recommendCandidate, cursor *RecommendCursor, limit int32) []recommendCandidate {
-	selected := make([]recommendCandidate, 0, limit)
-	authorCount := make(map[int64]int)
-
-	for _, c := range scored {
-		// 游标过滤：只取比游标分数低的，同分按 video_id 精断
-		if cursor != nil {
-			if c.score > cursor.Score {
-				continue
-			}
-			if c.score == cursor.Score && c.video.VideoID >= cursor.VideoID {
-				continue
-			}
-		}
-
-		// 曝光去重
-		if s.isSeen(ctx, viewerID, c.video.VideoID) {
-			continue
-		}
-
-		// 同作者打散
-		if authorCount[c.video.AuthorID] >= s.config.MaxAuthorRepeat {
-			continue
-		}
-
-		selected = append(selected, c)
-		authorCount[c.video.AuthorID]++
-
-		if len(selected) >= int(limit) {
-			break
-		}
-	}
-
-	return selected
-}
-
-// isSeen 判断视频是否已曝光。
-func (s *RecommendStrategy) isSeen(ctx context.Context, viewerID, videoID int64) bool {
-	if s.seenRepo == nil || viewerID <= 0 {
-		return false
-	}
-	seen, err := s.seenRepo.IsSeen(ctx, viewerID, videoID)
-	if err != nil {
-		logx.Errorf("check seen failed for user %d video %d: %v", viewerID, videoID, err)
-		return false
-	}
-	return seen
-}
-
-// fallback 从时间线兜底补量。
-func (s *RecommendStrategy) fallback(ctx context.Context, viewerID int64, selected []recommendCandidate, cursor *RecommendCursor, limit int32) []recommendCandidate {
-	need := int(limit) - len(selected)
-	if need <= 0 {
-		return selected
-	}
-
-	// 兜底取最新发布的时间线视频
-	videos, err := s.videoRepo.GetVideosByCursor(ctx, 0, 0, int32(need*2))
-	if err != nil {
-		logx.Errorf("recommend fallback failed: %v", err)
-		return selected
-	}
-
-	populars := batchGetPopulars(ctx, videos, s.popularRepo)
-	now := time.Now()
-	existing := make(map[int64]struct{}, len(selected))
+// rerank 同作者打散 + 截断。existing 是这一页已经选中的（补量时传入），它们也计入作者次数、不会重复选。
+func (s *RecommendStrategy) rerank(scored []recommendCandidate, existing []recommendCandidate, limit int32) []recommendCandidate {
+	selected := append(make([]recommendCandidate, 0, limit), existing...)
+	picked := make(map[int64]bool, len(selected))
 	authorCount := make(map[int64]int)
 	for _, c := range selected {
-		existing[c.video.VideoID] = struct{}{}
+		picked[c.video.VideoID] = true
 		authorCount[c.video.AuthorID]++
 	}
 
-	for i, v := range videos {
-		if _, ok := existing[v.VideoID]; ok {
-			continue
-		}
-		if s.isSeen(ctx, viewerID, v.VideoID) {
-			continue
-		}
-		if authorCount[v.AuthorID] >= s.config.MaxAuthorRepeat {
-			continue
-		}
-		var popular types.VideoPopular
-		if i < len(populars) {
-			popular = populars[i]
-		}
-		popular.VideoID = v.VideoID
-		selected = append(selected, recommendCandidate{
-			video:   v,
-			popular: popular,
-			score:   s.scorer.Score(v, popular, false, now),
-			source:  "fallback",
-		})
-		authorCount[v.AuthorID]++
+	for _, c := range scored {
 		if len(selected) >= int(limit) {
 			break
 		}
+		if picked[c.video.VideoID] || authorCount[c.video.AuthorID] >= s.config.MaxAuthorRepeat {
+			continue
+		}
+		selected = append(selected, c)
+		picked[c.video.VideoID] = true
+		authorCount[c.video.AuthorID]++
 	}
-
 	return selected
+}
+
+// fillFromMySQL 三路 Redis 召回都不够时，从 MySQL 按发布时间往前找没看过的视频补量。
+// 修复前这里只取“最新的 need*2 个”，它们和全站候选池的头部是同一批，早就看过了，补不进任何东西。
+func (s *RecommendStrategy) fillFromMySQL(ctx context.Context, viewerID int64, selected []recommendCandidate, limit int32) []recommendCandidate {
+	var beforeMs, beforeID int64
+	var unseen []recommendCandidate
+	need := int(limit) - len(selected)
+	for scanned := 0; scanned < s.config.MaxScanPerSource && len(unseen) < need*2; {
+		batch := int32(min(max(need*2, 50), s.config.MaxScanPerSource-scanned))
+		videos, err := s.videoRepo.GetVideosByCursor(ctx, beforeMs, beforeID, batch)
+		if err != nil {
+			logx.Errorf("recommend fill from mysql failed: %v", err)
+			break
+		}
+		if len(videos) == 0 {
+			break
+		}
+		scanned += len(videos)
+		ids := make([]int64, 0, len(videos))
+		for _, v := range videos {
+			ids = append(ids, v.VideoID)
+		}
+		seen := s.seenAmong(ctx, viewerID, ids)
+		for _, v := range videos {
+			if !seen[v.VideoID] {
+				unseen = append(unseen, recommendCandidate{video: v, source: "mysql"})
+			}
+		}
+		if len(videos) < int(batch) {
+			break
+		}
+		last := videos[len(videos)-1]
+		beforeMs, beforeID = last.PublishedAtMs, last.VideoID
+	}
+	if len(unseen) == 0 {
+		return selected
+	}
+	return s.rerank(s.rank(ctx, unseen), selected, limit)
 }

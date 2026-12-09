@@ -2,6 +2,8 @@ package feed
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"testing"
 
 	"go_zero-tiktok/pkg/contract"
@@ -23,7 +25,15 @@ func (m *mockRecommendVideoRepo) GetVideosByIDs(ctx context.Context, videoIDs []
 }
 
 func (m *mockRecommendVideoRepo) GetVideosByCursor(ctx context.Context, publishedAt, videoID int64, limit int32) ([]types.VideoBaseinfo, error) {
-	return nil, nil
+	var all []types.FeedIndex
+	for id, v := range m.videos {
+		all = append(all, types.FeedIndex{VideoID: id, Score: v.PublishedAtMs})
+	}
+	var out []types.VideoBaseinfo
+	for _, x := range before(sortIndexes(all), publishedAt, videoID, int(limit)) {
+		out = append(out, m.videos[x.VideoID])
+	}
+	return out, nil
 }
 
 // mockRecommendPopularRepo 热度仓库 mock。
@@ -46,16 +56,28 @@ type mockRecommendFeedRepo struct {
 	inbox  []types.FeedIndex
 }
 
+// 三路都按真实 FeedRepo 的语义分页：(score, id) 严格小于游标，游标全 0 是第一页
 func (m *mockRecommendFeedRepo) GetGlobalPool(ctx context.Context, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error) {
-	return m.global, nil
+	return before(sortIndexes(m.global), beforeMs, beforeID, limit), nil
 }
 
 func (m *mockRecommendFeedRepo) GetUserInbox(ctx context.Context, uid, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error) {
-	return m.inbox, nil
+	return before(sortIndexes(m.inbox), beforeMs, beforeID, limit), nil
 }
 
 func (m *mockRecommendFeedRepo) GetHotVideosByCursor(ctx context.Context, cursorScore, cursorVideoID int64, limit int) ([]types.FeedIndex, error) {
-	return m.hot, nil
+	return before(sortIndexes(m.hot), cursorScore, cursorVideoID, limit), nil
+}
+
+func sortIndexes(xs []types.FeedIndex) []types.FeedIndex {
+	out := append([]types.FeedIndex(nil), xs...)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		return out[i].VideoID > out[j].VideoID
+	})
+	return out
 }
 
 // mockRecommendQoSRepo QoS 仓库 mock。
@@ -65,16 +87,21 @@ func (m *mockRecommendQoSRepo) GetQoSMetricsByVideoIDs(ctx context.Context, vide
 	return map[int64]types.VideoQoSMetrics{}, nil
 }
 
-// mockRecommendSeenRepo 曝光仓库 mock。
+// mockRecommendSeenRepo 曝光仓库 mock。calls 记录查了几次（每次就是一次 Redis 往返）。
 type mockRecommendSeenRepo struct {
-	seen map[int64]map[int64]bool
+	seen  map[int64]map[int64]bool
+	calls int
 }
 
-func (m *mockRecommendSeenRepo) IsSeen(ctx context.Context, userID, videoID int64) (bool, error) {
-	if m.seen[userID] == nil {
-		return false, nil
+func (m *mockRecommendSeenRepo) SeenAmong(ctx context.Context, userID int64, videoIDs []int64) (map[int64]bool, error) {
+	m.calls++
+	out := map[int64]bool{}
+	for _, id := range videoIDs {
+		if m.seen[userID][id] {
+			out[id] = true
+		}
 	}
-	return m.seen[userID][videoID], nil
+	return out, nil
 }
 
 func (m *mockRecommendSeenRepo) MarkSeen(ctx context.Context, userID int64, videoIDs []int64) error {
@@ -207,5 +234,173 @@ func TestRecommendStrategy_GetFeed_AuthorDiversity(t *testing.T) {
 		if count > 2 {
 			t.Errorf("author %d appeared %d times, max 2", authorID, count)
 		}
+	}
+}
+
+// catalog n 个视频，每个作者 2 个，发布时间各不相同；populars 里热度分随机分布。
+func catalog(n int) (map[int64]types.VideoBaseinfo, map[int64]types.VideoPopular, []types.FeedIndex) {
+	videos := map[int64]types.VideoBaseinfo{}
+	populars := map[int64]types.VideoPopular{}
+	var idx []types.FeedIndex
+	base := int64(1796700000000)
+	for i := int64(1); i <= int64(n); i++ {
+		ms := base + i*60_000
+		videos[i] = types.VideoBaseinfo{VideoID: i, AuthorID: 1000 + i/2, PublishedAtMs: ms}
+		populars[i] = types.VideoPopular{VideoID: i, HotScore: (i * 7919) % 1000}
+		idx = append(idx, types.FeedIndex{VideoID: i, Score: ms})
+	}
+	return videos, populars, idx
+}
+
+// scroll 像前端一样一页页往下刷，直到 has_more 为 false。
+func scroll(t *testing.T, s *RecommendStrategy, viewer int64, limit int32) []int64 {
+	t.Helper()
+	var got []int64
+	cursor := ""
+	for page := 0; page < 200; page++ {
+		res, err := s.GetFeed(context.Background(), viewer, cursor, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range res.Videos {
+			got = append(got, v.VideoID)
+		}
+		if !res.HasMore {
+			return got
+		}
+		cursor = res.NextCursor
+	}
+	t.Fatal("never reached the end")
+	return nil
+}
+
+// L-s09-dry：修复前每一路只看最前面的 limit*3 条。用户把它们看完，推荐就空了，
+// 哪怕库里还有很多没看过的。现在要能一直刷到把整个库看完，而且一个都不重复。
+func TestRecommendKeepsGoingUntilTheCatalogIsExhausted(t *testing.T) {
+	videos, populars, idx := catalog(120)
+	seen := &mockRecommendSeenRepo{seen: map[int64]map[int64]bool{}}
+	s := NewRecommendStrategy(
+		&mockRecommendVideoRepo{videos: videos},
+		&mockRecommendPopularRepo{populars: populars},
+		&mockRecommendFeedRepo{global: idx[60:], hot: idx[100:]}, // 候选池只有较新的 60 个，其余只在 MySQL 里
+		&mockRecommendQoSRepo{},
+		seen,
+		DefaultRecommendConfig(),
+	)
+
+	got := scroll(t, s, 1, 6)
+	uniq := map[int64]bool{}
+	for _, id := range got {
+		if uniq[id] {
+			t.Fatalf("video %d shown twice", id)
+		}
+		uniq[id] = true
+	}
+	if len(uniq) != 120 {
+		t.Fatalf("saw %d of 120 videos before the feed ended", len(uniq))
+	}
+}
+
+// L-s09-n-plus-1：修复前每个候选单独调一次 IsSeen。现在每翻一页召回只查一次。
+func TestRecommendChecksSeenOncePerScannedPage(t *testing.T) {
+	videos, populars, idx := catalog(40)
+	seen := &mockRecommendSeenRepo{seen: map[int64]map[int64]bool{}}
+	s := NewRecommendStrategy(
+		&mockRecommendVideoRepo{videos: videos},
+		&mockRecommendPopularRepo{populars: populars},
+		&mockRecommendFeedRepo{global: idx, hot: idx, inbox: idx},
+		&mockRecommendQoSRepo{},
+		seen,
+		DefaultRecommendConfig(),
+	)
+	if _, err := s.GetFeed(context.Background(), 1, "", 20); err != nil {
+		t.Fatal(err)
+	}
+	// 三路各翻一页（每页 60 > 40，一页就翻完），一共 3 次
+	if seen.calls != 3 {
+		t.Fatalf("SeenAmong called %d times for one page, want 3 (one per source page)", seen.calls)
+	}
+}
+
+// L-s09-cursor：修复前用“推荐分 < 游标”翻页。因为同作者打散被跳过的高分视频，
+// 下一页会因为分数比游标高而被永远过滤掉。
+func TestRecommendDoesNotLoseVideosSkippedForAuthorDiversity(t *testing.T) {
+	videos := map[int64]types.VideoBaseinfo{}
+	populars := map[int64]types.VideoPopular{}
+	var idx []types.FeedIndex
+	for i := int64(1); i <= 6; i++ {
+		author := int64(100) // 1、2、3 是同一个作者，分数最高
+		if i > 3 {
+			author = 100 + i
+		}
+		videos[i] = types.VideoBaseinfo{VideoID: i, AuthorID: author, PublishedAtMs: 1796700000000}
+		populars[i] = types.VideoPopular{VideoID: i, HotScore: 10000 - i*1000}
+		idx = append(idx, types.FeedIndex{VideoID: i, Score: 1796700000000})
+	}
+	s := NewRecommendStrategy(
+		&mockRecommendVideoRepo{videos: videos},
+		&mockRecommendPopularRepo{populars: populars},
+		&mockRecommendFeedRepo{global: idx},
+		&mockRecommendQoSRepo{},
+		&mockRecommendSeenRepo{seen: map[int64]map[int64]bool{}},
+		DefaultRecommendConfig(),
+	)
+	got := scroll(t, s, 1, 3)
+	if fmt.Sprint(got[:3]) != "[1 2 4]" {
+		t.Fatalf("first page = %v, want [1 2 4] (video 3 skipped: author 100 already twice)", got[:3])
+	}
+	found := false
+	for _, id := range got[3:] {
+		if id == 3 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("video 3 never came back on later pages: %v", got)
+	}
+}
+
+// 全都看过了：首页不空，把看过的按推荐分重新放一遍；续页到此为止。
+func TestRecommendReplaysSeenVideosOnFirstPageOnly(t *testing.T) {
+	videos, populars, idx := catalog(5)
+	seen := &mockRecommendSeenRepo{seen: map[int64]map[int64]bool{1: {1: true, 2: true, 3: true, 4: true, 5: true}}}
+	s := NewRecommendStrategy(
+		&mockRecommendVideoRepo{videos: videos},
+		&mockRecommendPopularRepo{populars: populars},
+		&mockRecommendFeedRepo{global: idx},
+		&mockRecommendQoSRepo{},
+		seen,
+		DefaultRecommendConfig(),
+	)
+	first, err := s.GetFeed(context.Background(), 1, "", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Videos) != 3 || first.HasMore {
+		t.Fatalf("first page = %d videos, has_more %v; want 3 replayed videos and has_more false", len(first.Videos), first.HasMore)
+	}
+	next, err := s.GetFeed(context.Background(), 1, first.NextCursor, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Videos) != 0 {
+		t.Fatalf("a continuation page replayed %d seen videos", len(next.Videos))
+	}
+}
+
+// 没登录就没有曝光记录，没法去重，退回按时间线分页。
+func TestRecommendLoggedOutFallsBackToTimeline(t *testing.T) {
+	videos, populars, idx := catalog(10)
+	s := NewRecommendStrategy(
+		&mockRecommendVideoRepo{videos: videos},
+		&mockRecommendPopularRepo{populars: populars},
+		&mockRecommendFeedRepo{global: idx},
+		&mockRecommendQoSRepo{},
+		&mockRecommendSeenRepo{seen: map[int64]map[int64]bool{}},
+		DefaultRecommendConfig(),
+	)
+	got := scroll(t, s, 0, 4)
+	if fmt.Sprint(got) != "[10 9 8 7 6 5 4 3 2 1]" {
+		t.Fatalf("logged-out feed = %v, want newest first", got)
 	}
 }

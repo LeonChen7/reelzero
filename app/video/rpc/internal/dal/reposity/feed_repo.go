@@ -266,19 +266,41 @@ func (r *FeedRepo) CleanupExpiredHotVideos(ctx context.Context, cutoffMs int64, 
 		}
 	}
 
-	// 2. 控制规模：只保留 Top keepTopN
+	// 2. 控制规模：只保留热度最高的 keepTopN 个（s09）。
+	// rank 按 score 升序，0 是热度最低的。修复前删的是 rank keepTopN 到末尾，也就是热度**最高**的那些，
+	// 留下了最冷的 keepTopN 个；活跃时间那个 ZSet 又按活跃时间单独裁剪，两边留下的成员对不上。
+	// 现在先找出热度最低的那批，再从两个 ZSet 里一起删。
 	if keepTopN > 0 {
-		_, err := r.rdb.ZremrangebyrankCtx(ctx, hotVideosKey, int64(keepTopN), math.MaxInt64)
+		coldest, err := r.rdb.ZrangeCtx(ctx, hotVideosKey, 0, int64(-keepTopN-1))
 		if err != nil {
 			return err
 		}
-		_, err = r.rdb.ZremrangebyrankCtx(ctx, hotVideosActivityKey, int64(keepTopN), math.MaxInt64)
-		if err != nil {
-			return err
+		if len(coldest) > 0 {
+			if err := r.rdb.Pipelined(func(pipe redis.Pipeliner) error {
+				pipe.ZRem(ctx, hotVideosKey, coldest)
+				pipe.ZRem(ctx, hotVideosActivityKey, coldest)
+				return nil
+			}); err != nil {
+				return err
+			}
 		}
 	}
 
 	return nil
+}
+
+// SetHotScores 覆盖已在热门榜里的视频的热度分（ZADD XX：不存在的不新增），不动活跃时间（s09）。
+// 定时重算用：热度会随时间衰减，但只有发生互动时才会重算，没人互动的视频会一直停在当时的分数上。
+func (r *FeedRepo) SetHotScores(ctx context.Context, scores map[int64]int64) error {
+	if len(scores) == 0 {
+		return nil
+	}
+	return r.rdb.Pipelined(func(pipe redis.Pipeliner) error {
+		for id, score := range scores {
+			pipe.ZAddXX(ctx, hotVideosKey, redis.Z{Score: float64(score), Member: strconv.FormatInt(id, 10)})
+		}
+		return nil
+	})
 }
 
 // GetHotVideosByCursor 从 hot:videos 取 (热度分, video_id) 严格小于游标的索引，按热度倒序。

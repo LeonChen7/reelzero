@@ -98,4 +98,6 @@ type HotConfig struct {
 	Window time.Duration `json:"Window"`
 	// KeepTopN 热度榜保留的最大视频数，超出部分会被裁剪。
 	KeepTopN int `json:"KeepTopN"`
+	// RefreshInterval 按当前时间重算榜上热度分的间隔，为空时用 10 分钟（s09）。
+	RefreshInterval time.Duration `json:",optional"`
 }

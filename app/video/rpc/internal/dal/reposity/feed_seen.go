@@ -16,12 +16,29 @@ const (
 // FeedSeenRepo 用户曝光记录仓库，基于 Redis ZSet 实现。
 // member = video_id，score = 曝光时间戳(UnixMilli)，支持按时间淘汰和容量控制。
 type FeedSeenRepo struct {
-	rdb *redis.Redis
+	rdb     *redis.Redis
+	ttl     time.Duration
+	maxSize int
 }
+
+const (
+	defaultSeenTTL     = 7 * 24 * time.Hour
+	defaultSeenMaxSize = 5000
+)
 
 // NewFeedSeenRepo 创建曝光记录仓库。
 func NewFeedSeenRepo(rdb *redis.Redis) *FeedSeenRepo {
-	return &FeedSeenRepo{rdb: rdb}
+	return &FeedSeenRepo{rdb: rdb, ttl: defaultSeenTTL, maxSize: defaultSeenMaxSize}
+}
+
+// SetLimits 设置保留时长和容量（来自配置的 Recommend.SeenTTL / SeenMaxSize），非正数表示沿用默认值。
+func (r *FeedSeenRepo) SetLimits(ttl time.Duration, maxSize int) {
+	if ttl > 0 {
+		r.ttl = ttl
+	}
+	if maxSize > 0 {
+		r.maxSize = maxSize
+	}
 }
 
 // seenKey 构造用户曝光记录 Key。
@@ -29,31 +46,51 @@ func seenKey(userID int64) string {
 	return feedSeenKeyPrefix + strconv.FormatInt(userID, 10)
 }
 
-// IsSeen 判断指定视频是否已被用户曝光。
-// Redis 不可用时返回 false，降级为不去重。
-func (r *FeedSeenRepo) IsSeen(ctx context.Context, userID, videoID int64) (bool, error) {
-	if r.rdb == nil || userID <= 0 {
-		return false, nil
+// SeenAmong 返回 videoIDs 中已经曝光过的那些（s09）。
+//
+// 修复前推荐对每个候选单独调一次 ZSCORE（IsSeen），一页 20 条、三路各召回 60 个，就是上百次往返。
+// 这里用一个 pipeline 把所有 ZSCORE 一次发出去，一次往返。Redis 6.2 有 ZMSCORE 可以一条命令做完，
+// go-zero 的封装没有提供，pipeline 在效果上一样。
+// Redis 出错时返回错误，由调用方决定降级为“当作都没看过”。
+func (r *FeedSeenRepo) SeenAmong(ctx context.Context, userID int64, videoIDs []int64) (map[int64]bool, error) {
+	seen := make(map[int64]bool)
+	if r.rdb == nil || userID <= 0 || len(videoIDs) == 0 {
+		return seen, nil
 	}
-
-	_, err := r.rdb.ZscoreCtx(ctx, seenKey(userID), strconv.FormatInt(videoID, 10))
-	if err != nil {
-		if err == redis.Nil {
-			return false, nil
+	key := seenKey(userID)
+	cmds := make([]interface{ Err() error }, len(videoIDs))
+	err := r.rdb.Pipelined(func(pipe redis.Pipeliner) error {
+		for i, id := range videoIDs {
+			cmds[i] = pipe.ZScore(ctx, key, strconv.FormatInt(id, 10))
 		}
-		return false, err
+		return nil
+	})
+	// 成员不存在时 ZSCORE 返回 nil，pipeline 会把它当成错误（redis.Nil）报上来，这不是故障
+	if err != nil && err != redis.Nil {
+		return nil, err
 	}
-	return true, nil
+	for i, cmd := range cmds {
+		if cmd.Err() == nil {
+			seen[videoIDs[i]] = true
+		} else if cmd.Err() != redis.Nil {
+			return nil, cmd.Err()
+		}
+	}
+	return seen, nil
 }
 
-// MarkSeen 批量标记视频为用户已曝光。
+// MarkSeen 批量标记视频为用户已曝光，并在同一个 pipeline 里按时长和容量裁剪、刷新过期时间（s09）。
+//
+// 修复前有一个 Cleanup 方法做裁剪，但没有任何地方调用它，配置里的 SeenTTL、SeenMaxSize 也没人读：
+// 曝光记录只增不减、永不过期。推荐把看过的视频都排除掉，看过的越来越多，能推荐的越来越少。
 func (r *FeedSeenRepo) MarkSeen(ctx context.Context, userID int64, videoIDs []int64) error {
 	if r.rdb == nil || userID <= 0 || len(videoIDs) == 0 {
 		return nil
 	}
 
 	key := seenKey(userID)
-	score := float64(time.Now().UnixMilli())
+	now := time.Now()
+	score := float64(now.UnixMilli())
 
 	// 批量写入时清理重复 video_id
 	seen := make(map[int64]struct{}, len(videoIDs))
@@ -80,40 +117,11 @@ func (r *FeedSeenRepo) MarkSeen(ctx context.Context, userID int64, videoIDs []in
 		for _, m := range members {
 			pipe.ZAdd(ctx, key, m)
 		}
+		// 超过保留时长的删掉，再只留最新的 maxSize 条（rank 按 score 升序，最旧的在前面）
+		pipe.ZRemRangeByScore(ctx, key, "-inf", strconv.FormatInt(now.Add(-r.ttl).UnixMilli(), 10))
+		pipe.ZRemRangeByRank(ctx, key, 0, int64(-r.maxSize-1))
+		// 整个 key 也设上过期时间：长期不来的用户，记录整体消失，在 volatile-lru 下也可以被淘汰
+		pipe.Expire(ctx, key, r.ttl)
 		return nil
 	})
-}
-
-// Cleanup 清理过期和超出容量限制的曝光记录。
-// 先按 TTL 删除过期成员，再按容量删除最旧的成员。
-func (r *FeedSeenRepo) Cleanup(ctx context.Context, userID int64, ttl time.Duration, maxSize int) error {
-	if r.rdb == nil || userID <= 0 {
-		return nil
-	}
-
-	key := seenKey(userID)
-
-	// 1. 按 TTL 删除过期成员
-	if ttl > 0 {
-		cutoff := time.Now().Add(-ttl).UnixMilli()
-		if _, err := r.rdb.ZremrangebyscoreCtx(ctx, key, 0, cutoff); err != nil {
-			return err
-		}
-	}
-
-	// 2. 按容量删除最旧的成员（score 最小的在最前面）
-	if maxSize > 0 {
-		count, err := r.rdb.ZcardCtx(ctx, key)
-		if err != nil {
-			return err
-		}
-		if count > maxSize {
-			removeCount := int64(count - maxSize)
-			if _, err := r.rdb.ZremrangebyrankCtx(ctx, key, 0, removeCount-1); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
 }

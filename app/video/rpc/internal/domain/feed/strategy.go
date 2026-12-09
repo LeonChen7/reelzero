@@ -55,8 +55,8 @@ type domainQoSRepo interface {
 
 // domainSeenRepo 是各 Strategy 所需的曝光记录仓储能力子集。
 type domainSeenRepo interface {
-	// IsSeen 判断指定视频是否已被用户曝光。
-	IsSeen(ctx context.Context, userID, videoID int64) (bool, error)
+	// SeenAmong 返回 videoIDs 中已被用户曝光过的那些，一次往返。
+	SeenAmong(ctx context.Context, userID int64, videoIDs []int64) (map[int64]bool, error)
 	// MarkSeen 批量标记视频为用户已曝光。
 	MarkSeen(ctx context.Context, userID int64, videoIDs []int64) error
 }

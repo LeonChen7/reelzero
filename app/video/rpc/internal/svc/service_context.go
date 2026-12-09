@@ -2,6 +2,7 @@ package svc
 
 import (
 	"context"
+	"time"
 
 	"go_zero-tiktok/app/video/rpc/internal/config"
 	videodomain "go_zero-tiktok/app/video/rpc/internal/domain"
@@ -57,6 +58,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 	hotCalculator := newHotScoreCalculator(c.Hot)
 	recommendConfig := newRecommendConfig(c.Recommend)
+	// 配置里的曝光保留时长和容量，修复前没有任何地方读（s09）
+	dalRepo.FeedSeen.SetLimits(c.Recommend.SeenTTL, c.Recommend.SeenMaxSize)
 	videoService := videodomain.NewVideoService(dalRepo.Video, dalRepo.VideoStat, dalRepo.VideoQoS, storageAdapter, dalRepo.Feed, dalRepo.FeedSeen, hotCalculator, visitProducer, recommendConfig)
 	playbackQoSService := videodomain.NewPlaybackQoSService(dalRepo.PlaybackQoS)
 
@@ -80,6 +83,12 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		if c.Hot.KeepTopN > 0 {
 			cleanerOpts = append(cleanerOpts, worker.WithKeepTopN(c.Hot.KeepTopN))
 		}
+		// 定时按当前时间重算热度分，让没人互动的视频也随时间衰减（s09）
+		refreshEvery := c.Hot.RefreshInterval
+		if refreshEvery <= 0 {
+			refreshEvery = 10 * time.Minute
+		}
+		cleanerOpts = append(cleanerOpts, worker.WithScoreRefresh(videoService, refreshEvery))
 		ctx.HotScoreCleaner = worker.NewHotScoreCleaner(dalRepo.Feed, cleanerOpts...)
 		ctx.HotScoreCleaner.Start(context.Background())
 	}

@@ -42,7 +42,7 @@ func NewScorer(weights ScorerWeights) *Scorer {
 // 返回 int64 分数，越大越靠前。
 func (s *Scorer) Score(video types.VideoBaseinfo, popular types.VideoPopular, followed bool, now time.Time) int64 {
 	hotScore := float64(popular.HotScore)
-	recencyScore := s.recencyScore(video.CreatedAt, now)
+	recencyScore := s.recencyScore(video, now)
 
 	score := hotScore*s.weights.HotWeight +
 		recencyScore*s.weights.RecencyWeight
@@ -60,10 +60,15 @@ func (s *Scorer) Score(video types.VideoBaseinfo, popular types.VideoPopular, fo
 }
 
 // recencyScore 计算时效分，越新越高，范围 0~10000。
-func (s *Scorer) recencyScore(createdAt string, now time.Time) float64 {
-	publishedAt, err := lastPublishedAtMs(createdAt)
-	if err != nil || publishedAt <= 0 {
-		return 0
+// 优先用毫秒发布时间（s08 起从 MySQL 带出来）；没有时才解析按秒格式化的字符串。
+func (s *Scorer) recencyScore(video types.VideoBaseinfo, now time.Time) float64 {
+	publishedAt := video.PublishedAtMs
+	if publishedAt <= 0 {
+		var err error
+		publishedAt, err = lastPublishedAtMs(video.CreatedAt)
+		if err != nil || publishedAt <= 0 {
+			return 0
+		}
 	}
 
 	hours := float64(now.UnixMilli()-publishedAt) / (1000 * 60 * 60)
