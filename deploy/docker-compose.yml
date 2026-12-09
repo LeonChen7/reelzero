@@ -38,6 +38,8 @@ services:
 
   redis:
     image: redis:7.2-alpine
+    # AOF：每秒落盘一次，重启最多丢 1 秒的写入。点赞的待落库变更只在 Redis 里（s06）
+    command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "6888:6379"
     volumes:

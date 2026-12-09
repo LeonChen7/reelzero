@@ -381,3 +381,42 @@ func TestApplyLikeEvent_MissingStatRow(t *testing.T) {
 	testutil.AssertNoErr(t, db.Where("video_id = ?", vid()).First(&stat).Error)
 	testutil.AssertEqual(t, stat.LikeCount, int64(1))
 }
+
+// s06：syncer 落库用的批量插入要幂等。修复前写死 INSERT IGNORE（MySQL 方言），在 SQLite 上是语法错误，这条路径从来没被测过。
+func TestBatchAddInteractions_Idempotent(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	testutil.AssertNoErr(t, BatchAddLikeInteractions(ctx, db, vid(), []int64{1, 2, 3}))
+	testutil.AssertNoErr(t, BatchAddLikeInteractions(ctx, db, vid(), []int64{2, 3, 4}))
+
+	n, err := CountInteractions(ctx, db, vid(), ActionTypeLike)
+	testutil.AssertNoErr(t, err)
+	testutil.AssertEqual(t, n, int64(4))
+
+	testutil.AssertNoErr(t, BatchRemoveLikeInteractions(ctx, db, vid(), []int64{1, 99}))
+	n, err = CountInteractions(ctx, db, vid(), ActionTypeLike)
+	testutil.AssertNoErr(t, err)
+	testutil.AssertEqual(t, n, int64(3))
+
+	// 收藏不受影响
+	n, err = CountInteractions(ctx, db, vid(), ActionTypeFavorite)
+	testutil.AssertNoErr(t, err)
+	testutil.AssertEqual(t, n, int64(0))
+}
+
+// s06：Redis 里的“我的点赞”列表丢了以后，从这里重建，新的在前。
+func TestRecentVideoIDsByUser_NewestFirst(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	for i := int64(1); i <= 5; i++ {
+		testutil.AssertNoErr(t, LikeVideo(ctx, db, uid(), 3000+i))
+	}
+	testutil.AssertNoErr(t, FavoriteVideo(ctx, db, uid(), 4000))
+
+	ids, err := RecentVideoIDsByUser(ctx, db, uid(), ActionTypeLike, 3)
+	testutil.AssertNoErr(t, err)
+	if len(ids) != 3 || ids[0] != 3005 || ids[2] != 3003 {
+		t.Fatalf("recent liked = %v, want [3005 3004 3003]", ids)
+	}
+}

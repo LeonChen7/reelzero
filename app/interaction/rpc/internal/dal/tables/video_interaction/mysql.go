@@ -128,12 +128,37 @@ func GetFavoritedVideoIDsByUserID(ctx context.Context, db *gorm.DB, userID int64
 	return GetVideoIDsByUserIDAndAction(ctx, db, userID, ActionTypeFavorite, pageNumber, pageSize)
 }
 
-// GetLikeUserIDsByVideoID 获取点赞某视频的全部用户 ID（供 syncer 对比差集）。
+// CountInteractions 统计某视频某类交互的条数。s06 起计数以 MySQL 为准，syncer 落库后用它对齐 Redis。
+func CountInteractions(ctx context.Context, db *gorm.DB, videoID int64, actionType int32) (int64, error) {
+	var n int64
+	if err := db.WithContext(ctx).Model(&VideoInteraction{}).
+		Where("video_id = ? AND action_type = ?", videoID, actionType).
+		Count(&n).Error; err != nil {
+		return 0, xerr.Wrap(err, "count interactions failed")
+	}
+	return n, nil
+}
+
+// RecentVideoIDsByUser 用户最近 limit 条某类交互的视频 ID，新的在前。
+// 用于 Redis 里的“我的点赞/收藏”列表丢失（过期、被淘汰）后从 MySQL 重建。
+func RecentVideoIDsByUser(ctx context.Context, db *gorm.DB, userID int64, actionType int32, limit int) ([]int64, error) {
+	var ids []int64
+	if err := db.WithContext(ctx).Model(&VideoInteraction{}).
+		Where("user_id = ? AND action_type = ?", userID, actionType).
+		Order("created_at DESC").Order("id DESC").
+		Limit(limit).
+		Pluck("video_id", &ids).Error; err != nil {
+		return nil, xerr.Wrap(err, "get recent interaction video ids failed")
+	}
+	return ids, nil
+}
+
+// GetLikeUserIDsByVideoID 获取点赞某视频的全部用户 ID（Redis 关系集合丢失时用来重建）。
 func GetLikeUserIDsByVideoID(ctx context.Context, db *gorm.DB, videoID int64) ([]int64, error) {
 	return getUserIDsByVideoIDAndAction(ctx, db, videoID, ActionTypeLike)
 }
 
-// GetFavoriteUserIDsByVideoID 获取收藏某视频的全部用户 ID（供 syncer 对比差集）。
+// GetFavoriteUserIDsByVideoID 获取收藏某视频的全部用户 ID（Redis 关系集合丢失时用来重建）。
 func GetFavoriteUserIDsByVideoID(ctx context.Context, db *gorm.DB, videoID int64) ([]int64, error) {
 	return getUserIDsByVideoIDAndAction(ctx, db, videoID, ActionTypeFavorite)
 }
@@ -153,25 +178,9 @@ func getUserIDsByVideoIDAndAction(ctx context.Context, db *gorm.DB, videoID int6
 	return ids, nil
 }
 
-// BatchAddLikeInteractions 批量插入点赞关系（使用 INSERT IGNORE 忽略已存在记录）。
+// BatchAddLikeInteractions 批量插入点赞关系，已存在的记录忽略（幂等）。
 func BatchAddLikeInteractions(ctx context.Context, db *gorm.DB, videoID int64, userIDs []int64) error {
-	if len(userIDs) == 0 {
-		return nil
-	}
-
-	records := make([]*VideoInteraction, 0, len(userIDs))
-	for _, uid := range userIDs {
-		records = append(records, &VideoInteraction{
-			UserID:     uid,
-			VideoID:    videoID,
-			ActionType: ActionTypeLike,
-		})
-	}
-
-	// GORM 的 CreateInBatches + Clauses(ignore) 实现批量 INSERT IGNORE。
-	return db.WithContext(ctx).
-		Clauses(clause.Insert{Modifier: "IGNORE"}).
-		CreateInBatches(records, 500).Error
+	return batchAddInteractions(ctx, db, videoID, ActionTypeLike, userIDs)
 }
 
 // BatchRemoveLikeInteractions 批量删除点赞关系。
@@ -203,8 +212,9 @@ func batchAddInteractions(ctx context.Context, db *gorm.DB, videoID int64, actio
 		})
 	}
 
+	// MySQL 用 INSERT IGNORE，SQLite 用 ON CONFLICT DO NOTHING（s06：原来写死 INSERT IGNORE，SQLite 测不了）
 	return db.WithContext(ctx).
-		Clauses(clause.Insert{Modifier: "IGNORE"}).
+		Clauses(likeConflictClause(db)).
 		CreateInBatches(records, 500).Error
 }
 

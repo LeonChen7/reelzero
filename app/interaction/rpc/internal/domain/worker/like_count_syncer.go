@@ -15,8 +15,8 @@ const (
 	defaultBatchSize    = 100
 )
 
-// LikeCountSyncer 后台定时器：将 Redis 中缓冲的点赞关系与计数批量 flush 到 MySQL。
-// 核心策略：Redis 为事实来源，MySQL 为最终持久化；syncer 定期对齐两者。
+// LikeCountSyncer 后台定时器：把请求路径记录在 Redis 里的点赞/收藏变更批量写进 MySQL，再用 MySQL 的统计结果校正计数缓存。
+// MySQL 是事实来源，Redis 是写缓冲加读缓存（s06 之前反过来，见 syncVideo 的注释）。
 type LikeCountSyncer struct {
 	cache           *cache.LikeCountCache
 	interactionRepo domain.IVideoInteractionRepo
@@ -94,142 +94,80 @@ func (s *LikeCountSyncer) Stop() {
 	})
 }
 
-// syncOnce 执行一次批量同步，分别处理点赞与收藏脏集合。
+// syncOnce 执行一次批量同步，分别处理点赞与收藏。
 func (s *LikeCountSyncer) syncOnce(ctx context.Context) error {
 	if s.cache == nil {
 		return nil
 	}
-
-	likeVideoIDs, err := s.cache.PopDirtyVideos(ctx, s.batchSize)
-	if err != nil {
-		return err
-	}
-	for _, videoID := range likeVideoIDs {
-		if err := s.syncVideoLike(ctx, videoID); err != nil {
-			appLogger.Errorf("sync like video %d failed: %v", videoID, err)
-			continue
+	for _, k := range s.kinds() {
+		videoIDs, err := s.cache.PeekDirtyVideos(ctx, k.rel, s.batchSize)
+		if err != nil {
+			return err
 		}
-		syncerFlushed.Inc("like")
-	}
-
-	favoriteVideoIDs, err := s.cache.PopFavoriteDirtyVideos(ctx, s.batchSize)
-	if err != nil {
-		return err
-	}
-	for _, videoID := range favoriteVideoIDs {
-		if err := s.syncVideoFavorite(ctx, videoID); err != nil {
-			appLogger.Errorf("sync favorite video %d failed: %v", videoID, err)
-			continue
+		for _, videoID := range videoIDs {
+			if err := s.syncVideo(ctx, k, videoID); err != nil {
+				// 不清脏标记、不删 inflight：下一轮会再处理同一批变更
+				appLogger.Errorf("sync %s of video %d failed, will retry: %v", k.rel.Name(), videoID, err)
+				continue
+			}
+			syncerFlushed.Inc(k.rel.Name())
 		}
-		syncerFlushed.Inc("favorite")
 	}
-
 	return nil
 }
 
-// syncVideoLike 同步单个视频的点赞关系与计数。
-func (s *LikeCountSyncer) syncVideoLike(ctx context.Context, videoID int64) error {
-	return s.syncVideo(
-		ctx, videoID,
-		s.cache.GetVideoLikeUserIDs,
-		s.interactionRepo.GetLikeUserIDsByVideoID,
-		s.interactionRepo.BatchAddLikeInteractions,
-		s.interactionRepo.BatchRemoveLikeInteractions,
-		s.popularRepo.SetLikeCount,
-		s.cache.SetLikeCount,
-		"like",
-	)
+// kind 把一种关系在 Redis 侧（cache.Relation）和 MySQL 侧的操作配成一组。
+type kind struct {
+	rel         cache.Relation
+	batchAdd    func(ctx context.Context, videoID int64, userIDs []int64) error
+	batchRemove func(ctx context.Context, videoID int64, userIDs []int64) error
+	count       func(ctx context.Context, videoID int64) (int64, error)
+	setDBCount  func(ctx context.Context, videoID int64, count int64) error
 }
 
-// syncVideoFavorite 同步单个视频的收藏关系与计数。
-func (s *LikeCountSyncer) syncVideoFavorite(ctx context.Context, videoID int64) error {
-	return s.syncVideo(
-		ctx, videoID,
-		s.cache.GetVideoFavoriteUserIDs,
-		s.interactionRepo.GetFavoriteUserIDsByVideoID,
-		s.interactionRepo.BatchAddFavoriteInteractions,
-		s.interactionRepo.BatchRemoveFavoriteInteractions,
-		s.popularRepo.SetFavoriteCount,
-		s.cache.SetFavoriteCount,
-		"favorite",
-	)
+func (s *LikeCountSyncer) kinds() []kind {
+	return []kind{
+		{
+			rel:         cache.Like,
+			batchAdd:    s.interactionRepo.BatchAddLikeInteractions,
+			batchRemove: s.interactionRepo.BatchRemoveLikeInteractions,
+			count:       s.interactionRepo.CountLikesByVideoID,
+			setDBCount:  s.popularRepo.SetLikeCount,
+		},
+		{
+			rel:         cache.Favorite,
+			batchAdd:    s.interactionRepo.BatchAddFavoriteInteractions,
+			batchRemove: s.interactionRepo.BatchRemoveFavoriteInteractions,
+			count:       s.interactionRepo.CountFavoritesByVideoID,
+			setDBCount:  s.popularRepo.SetFavoriteCount,
+		},
+	}
 }
 
-type getVideoUserIDsFn func(ctx context.Context, videoID int64) ([]int64, error)
-type batchModifyInteractionsFn func(ctx context.Context, videoID int64, userIDs []int64) error
-
-type setCountFn func(ctx context.Context, videoID int64, count int64) error
-
-// syncVideo 同步单个视频：关系 diff + 计数对齐。
-func (s *LikeCountSyncer) syncVideo(
-	ctx context.Context,
-	videoID int64,
-	getRedisUserIDs getVideoUserIDsFn,
-	getMysqlUserIDs getVideoUserIDsFn,
-	batchAdd batchModifyInteractionsFn,
-	batchRemove batchModifyInteractionsFn,
-	setDBCount setCountFn,
-	setCacheCount setCountFn,
-	action string,
-) error {
-	// 1. 读取 Redis 当前关系。
-	redisUserIDs, err := getRedisUserIDs(ctx, videoID)
+// syncVideo 把一个视频的待落库变更写进 MySQL，再以 MySQL 为准对齐计数。
+//
+// 修复前是“读出整个 Redis 集合和整个 MySQL 集合，Redis 有 MySQL 没有就插，MySQL 有 Redis 没有就删”。
+// 这等于把 Redis 当成事实来源：Redis 里的集合一旦过期或丢失，MySQL 里的历史点赞会被当成“多出来的”全部删掉。
+// 现在只回放请求路径记录下来的变更（谁点了、谁取消了），没有记录的关系一律不动（s06）。
+func (s *LikeCountSyncer) syncVideo(ctx context.Context, k kind, videoID int64) error {
+	adds, removes, err := s.cache.TakePendingOps(ctx, k.rel, videoID)
 	if err != nil {
 		return err
 	}
-	redisSet := toInt64Set(redisUserIDs)
+	if err := k.batchAdd(ctx, videoID, adds); err != nil {
+		return err
+	}
+	if err := k.batchRemove(ctx, videoID, removes); err != nil {
+		return err
+	}
 
-	// 2. 读取 MySQL 当前关系。
-	mysqlUserIDs, err := getMysqlUserIDs(ctx, videoID)
+	count, err := k.count(ctx, videoID)
 	if err != nil {
 		return err
 	}
-	mysqlSet := toInt64Set(mysqlUserIDs)
-
-	// 3. 计算差集。
-	var toAdd, toRemove []int64
-	for uid := range redisSet {
-		if _, ok := mysqlSet[uid]; !ok {
-			toAdd = append(toAdd, uid)
-		}
+	if err := k.setDBCount(ctx, videoID, count); err != nil {
+		// video_stat 里没有这个视频（比如发布时没建统计行）：关系已经落库，计数下次再对齐
+		appLogger.Errorf("set %s_count failed, video_id=%d count=%d: %v", k.rel.Name(), videoID, count, err)
 	}
-	for uid := range mysqlSet {
-		if _, ok := redisSet[uid]; !ok {
-			toRemove = append(toRemove, uid)
-		}
-	}
-
-	// 4. 批量同步关系。
-	if len(toAdd) > 0 {
-		if err := batchAdd(ctx, videoID, toAdd); err != nil {
-			appLogger.Errorf("batch add %s interactions failed, video_id=%d: %v", action, videoID, err)
-		}
-	}
-	if len(toRemove) > 0 {
-		if err := batchRemove(ctx, videoID, toRemove); err != nil {
-			appLogger.Errorf("batch remove %s interactions failed, video_id=%d: %v", action, videoID, err)
-		}
-	}
-
-	// 5. 对齐计数：以 Redis 用户集合大小为准。
-	count := int64(len(redisUserIDs))
-	if err := setDBCount(ctx, videoID, count); err != nil {
-		// 如果视频 stat 记录不存在（如视频未发布），记录日志跳过。
-		appLogger.Errorf("set %s_count failed, video_id=%d count=%d: %v", action, videoID, count, err)
-	}
-
-	// 6. 把 Redis count 基准同步为当前真实值（去除脏数据可能导致的累计偏差）。
-	if err := setCacheCount(ctx, videoID, count); err != nil {
-		appLogger.Warnf("syncVideo set %s_count cache failed, video_id=%d: %v", action, videoID, err)
-	}
-
-	return nil
-}
-
-func toInt64Set(ids []int64) map[int64]struct{} {
-	set := make(map[int64]struct{}, len(ids))
-	for _, id := range ids {
-		set[id] = struct{}{}
-	}
-	return set
+	return s.cache.FinishSync(ctx, k.rel, videoID, count)
 }

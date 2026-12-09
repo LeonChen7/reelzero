@@ -106,6 +106,38 @@ func (r *VideoInteractionRepo) BatchRemoveFavoriteInteractions(ctx context.Conte
 	return nil
 }
 
+func (r *VideoInteractionRepo) CountLikesByVideoID(ctx context.Context, videoID int64) (int64, error) {
+	n, err := videointeractiontable.CountInteractions(ctx, r.db, videoID, videointeractiontable.ActionTypeLike)
+	if err != nil {
+		return 0, pkgerrors.WithMessage(err, "VideoInteractionRepo.CountLikesByVideoID")
+	}
+	return n, nil
+}
+
+func (r *VideoInteractionRepo) CountFavoritesByVideoID(ctx context.Context, videoID int64) (int64, error) {
+	n, err := videointeractiontable.CountInteractions(ctx, r.db, videoID, videointeractiontable.ActionTypeFavorite)
+	if err != nil {
+		return 0, pkgerrors.WithMessage(err, "VideoInteractionRepo.CountFavoritesByVideoID")
+	}
+	return n, nil
+}
+
+func (r *VideoInteractionRepo) GetRecentLikedVideoIDs(ctx context.Context, userID int64, limit int) ([]int64, error) {
+	ids, err := videointeractiontable.RecentVideoIDsByUser(ctx, r.db, userID, videointeractiontable.ActionTypeLike, limit)
+	if err != nil {
+		return nil, pkgerrors.WithMessage(err, "VideoInteractionRepo.GetRecentLikedVideoIDs")
+	}
+	return ids, nil
+}
+
+func (r *VideoInteractionRepo) GetRecentFavoritedVideoIDs(ctx context.Context, userID int64, limit int) ([]int64, error) {
+	ids, err := videointeractiontable.RecentVideoIDsByUser(ctx, r.db, userID, videointeractiontable.ActionTypeFavorite, limit)
+	if err != nil {
+		return nil, pkgerrors.WithMessage(err, "VideoInteractionRepo.GetRecentFavoritedVideoIDs")
+	}
+	return ids, nil
+}
+
 func (r *VideoInteractionRepo) ApplyLikeEvent(ctx context.Context, action string, userID, videoID int64) error {
 	if err := videointeractiontable.ApplyLikeEvent(ctx, r.db, action, userID, videoID); err != nil {
 		return pkgerrors.WithMessage(err, "VideoInteractionRepo.ApplyLikeEvent")

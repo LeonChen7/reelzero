@@ -39,7 +39,8 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 	dalRepo := NewRepositories(db)
 
-	likeCache := cache.NewLikeCountCache(rdb)
+	// MySQL 仓储同时是 Redis 数据丢失后的重建来源（s06）
+	likeCache := cache.NewLikeCountCache(rdb, dalRepo.VideoInteraction)
 
 	// Kafka 生产者：未启用或未配置时传 nil，InteractionService 内部回退到同步更新。
 	var producer interaction.LikeEventProducer
