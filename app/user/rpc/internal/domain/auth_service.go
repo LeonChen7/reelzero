@@ -3,11 +3,11 @@ package user_service
 import (
 	"context"
 	"errors"
-	"strconv"
 
 	myutils "go_zero-tiktok/pkg/utils"
 	"go_zero-tiktok/pkg/xerr"
 
+	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/redis"
 )
 
@@ -16,10 +16,20 @@ type TokenProvider interface {
 	GenerateAccessToken(secret string, userID int64) (string, error)
 	GenerateRefreshToken(secret string, userID int64) (string, error)
 	SaveRefreshToken(ctx context.Context, rdb *redis.Redis, refreshToken string, userID int64) error
-	ParseToken(secret, tokenStr string) (interface{}, error)
-	GetRefreshTokenUserID(ctx context.Context, rdb *redis.Redis, refreshToken string) (int64, error)
-	RotateRefreshToken(ctx context.Context, rdb *redis.Redis, oldToken, newToken string, userID int64) error
+	// ParseToken 校验签名和有效期，返回 token 里的声明。
+	// 修复前返回 interface{}，调用方再断言成一个谁都没实现的接口，断言永远失败（s05 修复）。
+	ParseToken(secret, tokenStr string) (*TokenClaims, error)
+	// ConsumeRefreshToken 原子地取出并删除 refresh token，同一个 token 只能成功一次。
+	ConsumeRefreshToken(ctx context.Context, rdb *redis.Redis, refreshToken string) (int64, error)
 }
+
+// TokenClaims 是 domain 关心的 token 声明。
+type TokenClaims struct {
+	UserID    int64
+	TokenType string
+}
+
+const refreshTokenType = "refresh"
 
 // MfaProvider MFA 验证接口
 type MfaProvider interface {
@@ -63,8 +73,12 @@ func (s *AuthService) Register(ctx context.Context, username, password string) (
 		return 0, xerr.HandleDaoError(err, "Register.GetUserByUsername")
 	}
 
+	hash, err := myutils.HashPassword(password)
+	if err != nil {
+		return 0, xerr.HandleDaoError(err, "Register.HashPassword")
+	}
 	userID := myutils.GenerateUserID()
-	if err := s.userRepo.CreateUserFromParams(ctx, userID, username, myutils.HashPassword(password), ""); err != nil {
+	if err := s.userRepo.CreateUserFromParams(ctx, userID, username, hash, ""); err != nil {
 		return 0, xerr.HandleDaoError(err, "Register.CreateUser")
 	}
 
@@ -75,11 +89,22 @@ func (s *AuthService) Register(ctx context.Context, username, password string) (
 func (s *AuthService) Login(ctx context.Context, username, password, mfaCode string) (*LoginResult, error) {
 	user, err := s.userRepo.GetUserByUsername(ctx, username)
 	if err != nil {
+		var codeErr *xerr.CodeError
+		if !errors.As(err, &codeErr) {
+			// 数据库故障：如实报系统错误，让熔断器和告警看得见（修复前一律说“用户名或密码错误”）
+			return nil, xerr.HandleDaoError(err, "Login.GetUserByUsername")
+		}
+		// 用户不存在：也做一次同样耗时的哈希，不让响应时间泄露用户名是否存在
+		myutils.BurnPasswordCheck(password)
 		return nil, xerr.NewInvalidParam("用户名或密码错误")
 	}
 
-	if !myutils.CompareHashAndPassword(password, user.Password) {
+	ok, needsRehash := myutils.VerifyPassword(password, user.Password)
+	if !ok {
 		return nil, xerr.NewInvalidParam("用户名或密码错误")
+	}
+	if needsRehash {
+		s.upgradePasswordHash(ctx, user.UserID, user.Password, password)
 	}
 
 	mfaOk, err := s.userRepo.CheckExistsMFA(ctx, user.UserID)
@@ -120,31 +145,35 @@ func (s *AuthService) Login(ctx context.Context, username, password, mfaCode str
 	}, nil
 }
 
+// upgradePasswordHash 把旧格式的哈希换成当前格式。只有这里能拿到明文密码，所以迁移只能在登录成功时做。
+// 失败不影响登录，下次登录再试。
+func (s *AuthService) upgradePasswordHash(ctx context.Context, userID int64, oldHash, password string) {
+	newHash, err := myutils.HashPassword(password)
+	if err != nil {
+		logx.WithContext(ctx).Errorf("rehash password for user %d: %v", userID, err)
+		return
+	}
+	if err := s.userRepo.UpdatePasswordHash(ctx, userID, oldHash, newHash); err != nil {
+		logx.WithContext(ctx).Errorf("upgrade password hash for user %d: %v", userID, err)
+	}
+}
+
 // RefreshToken 刷新令牌
 func (s *AuthService) RefreshToken(ctx context.Context, oldRefreshToken string) (accessToken, refreshToken string, err error) {
 	claims, err := s.token.ParseToken(s.secret, oldRefreshToken)
 	if err != nil {
 		return "", "", xerr.NewUnauthorized("解析刷新令牌失败")
 	}
-	// 类型断言获取 claims
-	type claimParser interface {
-		GetTokenType() string
-		GetUserID() string
-	}
-	cp, ok := claims.(claimParser)
-	if !ok {
-		return "", "", xerr.NewUnauthorized("无效的刷新令牌")
-	}
-	if cp.GetTokenType() != "refresh" {
+	if claims.TokenType != refreshTokenType {
 		return "", "", xerr.NewUnauthorized("无效的刷新令牌")
 	}
 
-	userID, err := s.token.GetRefreshTokenUserID(ctx, s.rdb, oldRefreshToken)
+	// 先消费：取出并删除。并发拿同一个 token 刷新的请求只有一个能走到下面（s05 修复）
+	userID, err := s.token.ConsumeRefreshToken(ctx, s.rdb, oldRefreshToken)
 	if err != nil {
-		return "", "", xerr.NewUnauthorized("获取用户ID失败")
+		return "", "", xerr.NewUnauthorized("刷新令牌已失效")
 	}
-	claimsUserID, err := strconv.ParseInt(cp.GetUserID(), 10, 64)
-	if err != nil || userID != claimsUserID {
+	if userID != claims.UserID {
 		return "", "", xerr.NewUnauthorized("刷新令牌不匹配")
 	}
 
@@ -158,8 +187,8 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldRefreshToken string) 
 		return "", "", xerr.HandleDaoError(err, "RefreshToken.GenerateRefreshToken")
 	}
 
-	if err := s.token.RotateRefreshToken(ctx, s.rdb, oldRefreshToken, newRefreshToken, userID); err != nil {
-		return "", "", xerr.HandleDaoError(err, "RefreshToken.RotateRefreshToken")
+	if err := s.token.SaveRefreshToken(ctx, s.rdb, newRefreshToken, userID); err != nil {
+		return "", "", xerr.HandleDaoError(err, "RefreshToken.SaveRefreshToken")
 	}
 
 	return newAccessToken, newRefreshToken, nil

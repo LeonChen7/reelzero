@@ -97,6 +97,13 @@ func (r *UserBaseinfoRepo) UpdateUserPhotoByID(ctx context.Context, userID int64
 	return nil
 }
 
+func (r *UserBaseinfoRepo) UpdatePasswordHash(ctx context.Context, userID int64, oldHash, newHash string) error {
+	if _, err := userbasetable.UpdatePasswordHash(ctx, r.db, userID, oldHash, newHash); err != nil {
+		return pkgerrors.WithMessage(err, "UserBaseinfoRepo.UpdatePasswordHash")
+	}
+	return nil
+}
+
 func (r *UserBaseinfoRepo) GetUsersByIDs(ctx context.Context, userIDs []int64) ([]types.UserBaseinfo, error) {
 	users, err := userbasetable.GetUsersByIDs(ctx, r.db, userIDs)
 	if err != nil {

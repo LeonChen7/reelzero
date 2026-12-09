@@ -67,3 +67,27 @@ func TestDeleteUserByID_SecondDeleteOfSameUsernameFails(t *testing.T) {
 		t.Fatal("expected unique violation on second soft delete; if this passes, the schema has been fixed — update the test")
 	}
 }
+
+// s05：登录时把旧哈希升级成新格式。WHERE 带上旧哈希，期间密码被改过就不覆盖。
+func TestUpdatePasswordHash_OnlyReplacesExpectedHash(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	testutil.AssertNoErr(t, CreateUser(ctx, db, &UserBaseinfo{UserID: 1, Username: "carol", Password: "old", PhotoURL: "", Status: 1}))
+
+	ok, err := UpdatePasswordHash(ctx, db, 1, "stale", "new-1")
+	testutil.AssertNoErr(t, err)
+	if ok {
+		t.Fatal("replaced a hash that did not match")
+	}
+
+	ok, err = UpdatePasswordHash(ctx, db, 1, "old", "new-2")
+	testutil.AssertNoErr(t, err)
+	if !ok {
+		t.Fatal("matching hash was not replaced")
+	}
+	u, err := GetUserByID(ctx, db, 1)
+	testutil.AssertNoErr(t, err)
+	if u.Password != "new-2" {
+		t.Fatalf("password = %q, want new-2", u.Password)
+	}
+}

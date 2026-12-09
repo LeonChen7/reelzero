@@ -64,6 +64,18 @@ func UpdateUserPhotoByID(ctx context.Context, db *gorm.DB, userID int64, photoUR
 	return nil
 }
 
+// UpdatePasswordHash 把 oldHash 换成 newHash（s05：登录时升级旧格式的密码哈希）。
+// WHERE 里带上 oldHash：这期间密码如果被别的请求改过，就不覆盖。没有命中返回 false，不算错误。
+func UpdatePasswordHash(ctx context.Context, db *gorm.DB, userID int64, oldHash, newHash string) (bool, error) {
+	result := db.WithContext(ctx).Model(&UserBaseinfo{}).
+		Where("user_id = ? AND password = ? AND status = 1", userID, oldHash).
+		Update("password", newHash)
+	if result.Error != nil {
+		return false, xerr.Wrap(result.Error, "update password hash failed")
+	}
+	return result.RowsAffected == 1, nil
+}
+
 func GetUsersByIDs(ctx context.Context, db *gorm.DB, userIDs []int64) ([]UserBaseinfo, error) {
 	if len(userIDs) == 0 {
 		return []UserBaseinfo{}, nil

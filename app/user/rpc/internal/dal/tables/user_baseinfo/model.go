@@ -8,7 +8,7 @@ import (
 type UserBaseinfo struct {
 	UserID           int64     `gorm:"primaryKey;type:bigint;column:user_id"`
 	Username         string    `gorm:"type:varchar(64);column:username"`
-	Password         string    `gorm:"not null;type:varchar(64);column:password"`
+	Password         string    `gorm:"not null;type:varchar(255);column:password"`
 	PhotoURL         string    `gorm:"not null;type:varchar(255);column:photo_url"`
 	MFASecret        string    `gorm:"type:varchar(64);column:mfa_secret"`
 	MFAEnabled       bool      `gorm:"not null;default:false;type:tinyint(1);column:mfa_enabled"`

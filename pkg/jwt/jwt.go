@@ -1,6 +1,8 @@
 package token
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"time"
 
 	"go_zero-tiktok/pkg/xerr"
@@ -25,6 +27,9 @@ func GenerateToken(secret, userID, tokenType string, expire time.Duration) (stri
 			TokenType: tokenType,
 		},
 		RegisteredClaims: jwt.RegisteredClaims{
+			// jti：每个 token 唯一（s05 修复）。修复前 claims 只有用户、类型和秒级时间戳，
+			// 同一用户同一秒内签出的两个 token 一字不差，在 Redis 里是同一个 key。
+			ID:        newTokenID(),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(expire)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			NotBefore: jwt.NewNumericDate(time.Now()),
@@ -53,6 +58,12 @@ func ParseToken(secret, tokenString string) (*JwtClaims, error) {
 	}
 
 	return claims, nil
+}
+
+func newTokenID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // Go 1.24 起 crypto/rand.Read 不会返回错误
+	return hex.EncodeToString(b)
 }
 
 func GenerateAccessToken(secret, userID string) (string, error) {

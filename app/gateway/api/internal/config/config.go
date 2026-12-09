@@ -41,6 +41,9 @@ type AuthConfig struct {
 	// PublicPaths 免鉴权路径白名单，支持 * 通配（匹配任意字符，含 /）。
 	// 配置为空列表时回退到 middleware/token.DefaultPublicPaths。
 	PublicPaths []string `json:"PublicPaths"`
+	// SecureCookie 为 true 时登录 Cookie 带 Secure 属性，浏览器只在 HTTPS 下发送。
+	// 本地 http://localhost 开发保持 false，部署到 HTTPS 后打开（s05 修复）。
+	SecureCookie bool `json:",default=false"`
 }
 
 // KafkaConfig Kafka 配置。

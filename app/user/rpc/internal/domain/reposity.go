@@ -17,4 +17,6 @@ type IUserRepo interface {
 	EnableUserMFA(ctx context.Context, userID int64) error
 	FindUserMFASecret(ctx context.Context, userID int64) (string, error)
 	FindUserPendMFASecret(ctx context.Context, userID int64) (string, error)
+	// UpdatePasswordHash 仅当库里仍是 oldHash 时才替换成 newHash（s05：登录时升级旧哈希）
+	UpdatePasswordHash(ctx context.Context, userID int64, oldHash, newHash string) error
 }

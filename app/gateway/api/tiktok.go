@@ -11,6 +11,7 @@ import (
 	"go_zero-tiktok/app/gateway/api/internal/handler"
 	token "go_zero-tiktok/app/gateway/api/internal/middleware/token"
 	"go_zero-tiktok/app/gateway/api/internal/svc"
+	jwtpkg "go_zero-tiktok/pkg/jwt"
 	appLogger "go_zero-tiktok/pkg/logger"
 	"go_zero-tiktok/pkg/xerr"
 
@@ -33,6 +34,8 @@ func main() {
 	appLogger.Init("gateway-api", level)
 	appLogger.RegisterOTelTraceExtractor()
 	defer appLogger.Close()
+
+	jwtpkg.SetSecureCookies(c.Auth.SecureCookie) // 上了 HTTPS 就在 yaml 里打开（s05 修复）
 
 	server := rest.MustNewServer(c.RestConf,
 		token.WithAuth(c.Auth.AccessSecret, c.Auth.PublicPaths))

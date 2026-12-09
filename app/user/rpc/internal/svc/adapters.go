@@ -5,6 +5,7 @@ import (
 	"io"
 	"strconv"
 
+	userdomain "go_zero-tiktok/app/user/rpc/internal/domain"
 	"go_zero-tiktok/app/user/rpc/internal/domain/mfa"
 	"go_zero-tiktok/pkg/jwt"
 	"go_zero-tiktok/pkg/storage"
@@ -26,24 +27,24 @@ func (a *TokenAdapter) SaveRefreshToken(ctx context.Context, rdb *redis.Redis, r
 	return token.SaveRefreshToken(ctx, rdb, refreshToken, strconv.FormatInt(userID, 10))
 }
 
-func (a *TokenAdapter) ParseToken(secret, tokenStr string) (interface{}, error) {
-	return token.ParseToken(secret, tokenStr)
+func (a *TokenAdapter) ParseToken(secret, tokenStr string) (*userdomain.TokenClaims, error) {
+	claims, err := token.ParseToken(secret, tokenStr)
+	if err != nil {
+		return nil, err
+	}
+	userID, err := strconv.ParseInt(claims.UserID, 10, 64)
+	if err != nil {
+		return nil, err
+	}
+	return &userdomain.TokenClaims{UserID: userID, TokenType: claims.TokenType}, nil
 }
 
-func (a *TokenAdapter) GetRefreshTokenUserID(ctx context.Context, rdb *redis.Redis, refreshToken string) (int64, error) {
-	userID, err := token.GetRefreshTokenUserID(ctx, rdb, refreshToken)
+func (a *TokenAdapter) ConsumeRefreshToken(ctx context.Context, rdb *redis.Redis, refreshToken string) (int64, error) {
+	userID, err := token.ConsumeRefreshToken(ctx, rdb, refreshToken)
 	if err != nil {
 		return 0, err
 	}
-	id, err := strconv.ParseInt(userID, 10, 64)
-	if err != nil {
-		return 0, err
-	}
-	return id, nil
-}
-
-func (a *TokenAdapter) RotateRefreshToken(ctx context.Context, rdb *redis.Redis, oldToken, newToken string, userID int64) error {
-	return token.RotateRefreshToken(ctx, rdb, oldToken, newToken, strconv.FormatInt(userID, 10))
+	return strconv.ParseInt(userID, 10, 64)
 }
 
 type MfaAdapter struct{}

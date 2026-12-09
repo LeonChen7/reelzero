@@ -55,7 +55,7 @@ func schemaDDL() []string {
 		`CREATE TABLE user_baseinfo (
 			user_id            bigint       NOT NULL,
 			username           varchar(64)  NOT NULL,
-			password           varchar(64)  NOT NULL,
+			password           varchar(255) NOT NULL,
 			photo_url          varchar(255) NOT NULL,
 			mfa_secret         varchar(64)  DEFAULT NULL,
 			mfa_enabled        tinyint      NOT NULL DEFAULT 0,
