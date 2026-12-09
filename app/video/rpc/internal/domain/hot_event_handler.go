@@ -14,6 +14,7 @@ import (
 // 支持事件：
 //   - HotScoreRecalc：重新计算视频热度分（来自 Gateway 点赞/收藏/评论）。
 //   - VideoVisit：累加访问量并刷新热度分（来自本服务查询路径）。
+//   - FollowInbox：关注 / 取关后修正关注者的收件箱（来自 Gateway，s08）。
 type HotScoreEventHandler struct {
 	videoService *VideoService
 }
@@ -44,6 +45,14 @@ func (h *HotScoreEventHandler) Consume(ctx context.Context, msg *kafka.Event) er
 			return nil
 		}
 		return h.videoService.IncreaseVideoVisitCount(ctx, e.VideoID, e.Delta)
+
+	case event.FollowInboxType:
+		e, ok := msg.Data.(*event.FollowInboxEvent)
+		if !ok {
+			appLogger.Warnf("HotScoreEventHandler FollowInbox data type invalid: %T", msg.Data)
+			return nil
+		}
+		return h.videoService.SyncFollowInbox(ctx, e.UserID, e.AuthorID, e.Follow)
 
 	default:
 		appLogger.Warnf("HotScoreEventHandler unknown event type: %s", msg.Type)

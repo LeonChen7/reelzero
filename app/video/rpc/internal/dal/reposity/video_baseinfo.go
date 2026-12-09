@@ -47,7 +47,8 @@ func (r *VideoBaseinfoRepo) CreateVideo(ctx context.Context, video *videobasetab
 	return nil
 }
 
-func (r *VideoBaseinfoRepo) CreateVideoFromParams(ctx context.Context, videoID, authorID int64, videoObjectKey, coverObjectKey, title, description string) error {
+// createdAt 由调用方给出：Redis 里的 Feed 索引用同一个时间做 score，MySQL 兜底分页才能和它首尾相接（s08）。
+func (r *VideoBaseinfoRepo) CreateVideoFromParams(ctx context.Context, videoID, authorID int64, videoObjectKey, coverObjectKey, title, description string, createdAt time.Time) error {
 	video := &videobasetable.VideoBaseinfo{
 		VideoID:        videoID,
 		AuthorID:       authorID,
@@ -55,6 +56,7 @@ func (r *VideoBaseinfoRepo) CreateVideoFromParams(ctx context.Context, videoID, 
 		CoverObjectKey: coverObjectKey,
 		Title:          title,
 		Description:    description,
+		CreatedAt:      createdAt,
 	}
 	if err := videobasetable.CreateVideo(ctx, r.db, video); err != nil {
 		return pkgerrors.WithMessage(err, "VideoBaseinfoRepo.CreateVideoFromParams")
@@ -254,6 +256,8 @@ func (r *VideoBaseinfoRepo) VideoToResponse(video *videobasetable.VideoBaseinfo)
 		CreatedAt:   myutils.TimeToStr(video.CreatedAt, ""),
 		UpdatedAt:   myutils.TimeToStr(video.UpdatedAt, ""),
 		DeletedAt:   myutils.NullTimeToStr(myutils.TimeToNullTime(video.DeletedAt), ""),
+
+		PublishedAtMs: video.CreatedAt.UnixMilli(),
 	}
 }
 

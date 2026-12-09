@@ -46,11 +46,11 @@ type mockRecommendFeedRepo struct {
 	inbox  []types.FeedIndex
 }
 
-func (m *mockRecommendFeedRepo) GetGlobalPool(ctx context.Context, lastTimeMs int64, limit int) ([]types.FeedIndex, error) {
+func (m *mockRecommendFeedRepo) GetGlobalPool(ctx context.Context, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error) {
 	return m.global, nil
 }
 
-func (m *mockRecommendFeedRepo) GetUserInbox(ctx context.Context, uid, lastTimeMs int64, limit int) ([]types.FeedIndex, error) {
+func (m *mockRecommendFeedRepo) GetUserInbox(ctx context.Context, uid, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error) {
 	return m.inbox, nil
 }
 

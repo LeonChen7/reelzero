@@ -187,7 +187,7 @@ func (s *RecommendStrategy) recall(ctx context.Context, viewerID int64, limit in
 
 	// 关注流召回
 	if viewerID > 0 && s.feedRepo != nil {
-		inbox, err := s.feedRepo.GetUserInbox(ctx, viewerID, 0, fetchCount)
+		inbox, err := s.feedRepo.GetUserInbox(ctx, viewerID, 0, 0, fetchCount)
 		if err != nil {
 			logx.Errorf("recommend recall inbox failed: %v", err)
 		} else {
@@ -207,7 +207,7 @@ func (s *RecommendStrategy) recall(ctx context.Context, viewerID int64, limit in
 
 	// 全站时间线召回
 	if s.feedRepo != nil {
-		global, err := s.feedRepo.GetGlobalPool(ctx, 0, fetchCount)
+		global, err := s.feedRepo.GetGlobalPool(ctx, 0, 0, fetchCount)
 		if err != nil {
 			logx.Errorf("recommend recall global failed: %v", err)
 		} else {

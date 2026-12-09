@@ -4,8 +4,6 @@ import (
 	"context"
 
 	"go_zero-tiktok/pkg/xerr"
-
-	"github.com/zeromicro/go-zero/core/logx"
 )
 
 // FollowingStrategy 关注流策略：只返回当前用户关注的人发布的视频。
@@ -47,12 +45,12 @@ func (s *FollowingStrategy) GetFeed(ctx context.Context, viewerID int64, cursor 
 		return nil, err
 	}
 
-	var lastTimeMs int64
+	var beforeMs, beforeID int64
 	if parsedCursor != nil {
-		lastTimeMs = parsedCursor.PublishedAt
+		beforeMs, beforeID = parsedCursor.PublishedAt, parsedCursor.VideoID
 	}
 
-	indexes, err := s.feedRepo.GetUserInbox(ctx, viewerID, lastTimeMs, int(limit)+1)
+	indexes, err := s.feedRepo.GetUserInbox(ctx, viewerID, beforeMs, beforeID, int(limit)+1)
 	if err != nil {
 		return nil, err
 	}
@@ -83,24 +81,10 @@ func (s *FollowingStrategy) GetFeed(ctx context.Context, viewerID int64, cursor 
 
 	populars := batchGetPopulars(ctx, videos, s.popularRepo)
 
-	var nextCursor string
-	if len(videos) > 0 {
-		last := videos[len(videos)-1]
-		lastMs, err := lastPublishedAtMs(last.CreatedAt)
-		if err != nil {
-			logx.Errorf("parse last video created_at failed: %v", err)
-		} else {
-			nextCursor = EncodeTimelineCursor(&TimelineCursor{
-				PublishedAt: lastMs,
-				VideoID:     last.VideoID,
-			})
-		}
-	}
-
 	return &Result{
 		Videos:     videos,
 		Populars:   populars,
-		NextCursor: nextCursor,
+		NextCursor: cursorAfter(indexes),
 		HasMore:    hasMore,
 		Total:      int64(len(videos)),
 	}, nil

@@ -39,10 +39,10 @@ type domainPopularRepo interface {
 
 // domainFeedRepo 是各 Strategy 所需的 Feed 索引仓储能力子集。
 type domainFeedRepo interface {
-	// GetGlobalPool 取全站候选池索引。
-	GetGlobalPool(ctx context.Context, lastTimeMs int64, limit int) ([]types.FeedIndex, error)
-	// GetUserInbox 取用户关注收件箱索引。
-	GetUserInbox(ctx context.Context, uid, lastTimeMs int64, limit int) ([]types.FeedIndex, error)
+	// GetGlobalPool 取全站候选池里比游标 (beforeMs, beforeID) 更早的索引；游标全 0 表示第一页。
+	GetGlobalPool(ctx context.Context, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error)
+	// GetUserInbox 取用户关注收件箱里比游标更早的索引。
+	GetUserInbox(ctx context.Context, uid, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error)
 	// GetHotVideosByCursor 从 hot:videos 取热度索引。
 	GetHotVideosByCursor(ctx context.Context, cursorScore, cursorVideoID int64, limit int) ([]types.FeedIndex, error)
 }

@@ -81,10 +81,15 @@ func (l *PublishVideoLogic) PublishVideo(req *types.PublishVideoRequest) (resp *
 		return nil, xerr.HandleDaoError(err, "PublishVideo.CreateVideo")
 	}
 
-	// 关注流扇出（尽力而为）：拉取作者粉丝 → 调 video.rpc.FeedFanout 写 feed:inbox:{uid}。
-	// 失败不阻断发布主流程，仅记日志；未关注任何人的作者无粉丝，直接跳过。
+	// 关注流扇出交给后台（s08）：拉取作者粉丝 → 调 video.rpc.FeedFanout 写 feed:inbox:{uid}。
+	// 修复前在请求里同步做，发布接口要多等最多 10 秒；扇出和“视频发布成功”无关，不该让用户等。
 	if rpcResp.VideoId > 0 {
-		l.fanoutToFollowers(rpcResp.VideoId, authorID, rpcResp.PublishedAt)
+		videoID, publishedAt := rpcResp.VideoId, rpcResp.PublishedAt
+		if !l.svcCtx.Fanout.Submit(l.ctx, "fanout", func(ctx context.Context) {
+			l.fanoutToFollowers(ctx, videoID, authorID, publishedAt)
+		}) {
+			l.Errorf("fanout queue full, video %d skipped fan-out; followers will not see it in Following", videoID)
+		}
 	}
 
 	return &types.PublishVideoResponse{
@@ -95,17 +100,8 @@ func (l *PublishVideoLogic) PublishVideo(req *types.PublishVideoRequest) (resp *
 
 // fanoutToFollowers 关注流扇出：拉取作者全部粉丝列表 → 调 video.rpc.FeedFanout 写入每个粉丝的收件箱。
 // 跨服务调用仅存在于 gateway 编排层（video.rpc / communication.rpc 之间禁止互调）。
-func (l *PublishVideoLogic) fanoutToFollowers(videoID, authorID, publishAt int64) {
-	defer func() {
-		if r := recover(); r != nil {
-			l.Errorf("fanout to followers panic, videoID=%d authorID=%d: %v", videoID, authorID, r)
-		}
-	}()
-
-	// 独立超时上下文，扇出同步执行，最坏情况控制在 10s 内，不拖垮发布请求。
-	// WithoutCancel 保留请求的 trace（扇出出现在同一条链路里），但不随请求取消。
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(l.ctx), 10*time.Second)
-	defer cancel()
+// 在 Fanout 后台池里执行：ctx 已经去掉了请求的取消（保留 trace），超时和 panic 由后台池处理。
+func (l *PublishVideoLogic) fanoutToFollowers(ctx context.Context, videoID, authorID, publishAt int64) {
 	ctx, span := otel.Tracer("gateway").Start(ctx, "feed.fanout")
 	defer span.End()
 	start := time.Now()

@@ -3,6 +3,7 @@ package reposity
 import (
 	"context"
 	"math"
+	"sort"
 	"strconv"
 	"time"
 
@@ -20,8 +21,12 @@ const (
 	hotVideosKey = "hot:videos"
 	// hotVideosActivityKey 视频最后活跃时间索引：member=video_id, score=活跃时间戳(UnixMilli)
 	hotVideosActivityKey = "hot:videos:activity"
-	// hotFetchFactor Redis 同分过滤兜底因子，先多取若干条再按 video_id 精断
-	hotFetchFactor = 5
+	// inboxCap 每个收件箱最多保留的条数：只留最新的，旧的由 MySQL 兜底（s08）。
+	// 修复前收件箱只增不减，又没有 TTL，在 volatile-lru 下永远不会被淘汰。
+	inboxCap = 500
+	// tieFetchLimit 同一个 score 上最多取多少个成员做精断。同一毫秒发布的视频不会有这么多；
+	// 热度分同分的可能多一些，超过时这一页会少几条，但不会重复或越过游标。
+	tieFetchLimit = 1000
 )
 
 // FeedRepo 全站 Feed 候选池 + 关注流收件箱数据访问层。
@@ -74,44 +79,140 @@ func (r *FeedRepo) FanoutInbox(ctx context.Context, videoID int64, userIDs []int
 
 	err := r.rdb.Pipelined(func(pipe redis.Pipeliner) error {
 		for _, uid := range userIDs {
-			pipe.ZAdd(ctx, inboxKey(uid), redis.Z{Score: score, Member: member})
+			key := inboxKey(uid)
+			pipe.ZAdd(ctx, key, redis.Z{Score: score, Member: member})
+			// 只保留最新的 inboxCap 条（rank 按 score 升序，删掉最旧的那些）
+			pipe.ZRemRangeByRank(ctx, key, 0, -inboxCap-1)
 		}
 		return nil
 	})
 	return err
 }
 
-// GetGlobalPool 从候选池取 (lastTimeMs, +inf] 范围内按 score 倒序的视频索引。
-// lastTimeMs 为上一页最后一条的发布时间戳；传 0 表示从最新开始取。
-// 返回的索引天然按发布时间倒序排列。
-func (r *FeedRepo) GetGlobalPool(ctx context.Context, lastTimeMs int64, limit int) ([]types.FeedIndex, error) {
-	return r.getZSetIndexes(ctx, feedGlobalKey, lastTimeMs, limit)
+// AddToInbox 把若干视频写进一个用户的收件箱（关注时回填用），同样只保留最新的 inboxCap 条（s08）。
+func (r *FeedRepo) AddToInbox(ctx context.Context, uid int64, videos []types.FeedIndex) error {
+	if len(videos) == 0 {
+		return nil
+	}
+	key := inboxKey(uid)
+	return r.rdb.Pipelined(func(pipe redis.Pipeliner) error {
+		for _, v := range videos {
+			pipe.ZAdd(ctx, key, redis.Z{Score: float64(v.Score), Member: strconv.FormatInt(v.VideoID, 10)})
+		}
+		pipe.ZRemRangeByRank(ctx, key, 0, -inboxCap-1)
+		return nil
+	})
 }
 
-// GetUserInbox 从用户收件箱取 (lastTimeMs, +inf] 范围内按 score 倒序的视频索引。
-func (r *FeedRepo) GetUserInbox(ctx context.Context, uid, lastTimeMs int64, limit int) ([]types.FeedIndex, error) {
-	return r.getZSetIndexes(ctx, inboxKey(uid), lastTimeMs, limit)
+// RemoveFromInbox 从一个用户的收件箱删掉若干视频（取关时清理用）。不存在的成员会被忽略（s08）。
+func (r *FeedRepo) RemoveFromInbox(ctx context.Context, uid int64, videoIDs []int64) error {
+	if len(videoIDs) == 0 {
+		return nil
+	}
+	members := make([]any, 0, len(videoIDs))
+	for _, id := range videoIDs {
+		members = append(members, strconv.FormatInt(id, 10))
+	}
+	_, err := r.rdb.ZremCtx(ctx, inboxKey(uid), members...)
+	return err
 }
 
-// getZSetIndexes 从任意 ZSet 取 (lastTimeMs, +inf] 范围按 score 倒序的 (video_id, score) 对。
-func (r *FeedRepo) getZSetIndexes(ctx context.Context, key string, lastTimeMs int64, limit int) ([]types.FeedIndex, error) {
-	// go-zero 参数语义: start->Min(下限), stop->Max(上限), Offset=page*size, Count=size
-	// ZREVRANGEBYSCORE key max min => Min=lastTimeMs+1(开区间跳过已翻过的游标), Max=+inf
-	pairs, err := r.rdb.ZrevrangebyscoreWithScoresAndLimitCtx(
-		ctx, key, lastTimeMs+1, math.MaxInt64, 0, limit)
+// GetGlobalPool 从候选池取比游标 (beforeMs, beforeID) 更早的视频，按 (score, video_id) 倒序。
+// beforeMs、beforeID 都为 0 表示第一页。
+func (r *FeedRepo) GetGlobalPool(ctx context.Context, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error) {
+	return r.pageBefore(ctx, feedGlobalKey, beforeMs, beforeID, limit)
+}
+
+// GetUserInbox 从用户收件箱取比游标更早的视频，按 (score, video_id) 倒序。
+func (r *FeedRepo) GetUserInbox(ctx context.Context, uid, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error) {
+	return r.pageBefore(ctx, inboxKey(uid), beforeMs, beforeID, limit)
+}
+
+// pageBefore 游标分页：返回 (score, id) 严格小于 (beforeScore, beforeID) 的前 limit 个成员，按 (score, id) 倒序（s08）。
+//
+// 修复前是 ZREVRANGEBYSCORE key +inf (lastTimeMs+1)，取的是比游标**更新**的视频：
+// 第二页拿到的还是第一页那几条，关注流和最新流翻不到第二页。
+//
+// 分两段取：
+//  1. 和游标同分的成员（同一毫秒发布的视频、同一热度分的视频），只保留 id 比游标小的；
+//  2. score 严格小于游标的成员，取 limit 个。
+//
+// 两段按 (score, id) 倒序合并后截断。score 都是整数（毫秒时间戳、放大 1000 倍的热度分），所以“严格小于”就是 <= score-1。
+// 这和 MySQL 兜底的 WHERE (created_at, video_id) < (?, ?) 是同一个比较，两边翻页的结果首尾相接。
+func (r *FeedRepo) pageBefore(ctx context.Context, key string, beforeScore, beforeID int64, limit int) ([]types.FeedIndex, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	if beforeScore == 0 && beforeID == 0 {
+		first, err := r.topAtMost(ctx, key, math.MaxInt64, limit)
+		if err != nil {
+			return nil, err
+		}
+		return cut(sortByScoreThenID(first), limit), nil
+	}
+
+	ties, err := r.rdb.ZrevrangebyscoreWithScoresAndLimitCtx(ctx, key, beforeScore, beforeScore, 0, tieFetchLimit)
+	if err != nil {
+		return nil, err
+	}
+	older, err := r.topAtMost(ctx, key, beforeScore-1, limit)
 	if err != nil {
 		return nil, err
 	}
 
-	indexes := make([]types.FeedIndex, 0, len(pairs))
-	for _, p := range pairs {
-		id, err := strconv.ParseInt(p.Key, 10, 64)
-		if err != nil {
-			continue
+	result := make([]types.FeedIndex, 0, len(ties)+len(older))
+	for _, idx := range r.pairsToIndexes(ties) {
+		if idx.VideoID < beforeID {
+			result = append(result, idx)
 		}
-		indexes = append(indexes, types.FeedIndex{VideoID: id, Score: int64(p.Score)})
 	}
-	return indexes, nil
+	result = append(result, older...)
+	return cut(sortByScoreThenID(result), limit), nil
+}
+
+// topAtMost 取 score <= maxScore 的前 limit 个成员（go-zero 的参数是 start=min, stop=max）。
+// 第 limit 个成员所在的同分组可能被 LIMIT 从中间切开，而 Redis 对同分成员按字符串字典序排，
+// 切下来的不一定是数值最大的那几个。所以把这个边界分组整组取回，交给调用方按数值排序后再截断。
+func (r *FeedRepo) topAtMost(ctx context.Context, key string, maxScore int64, limit int) ([]types.FeedIndex, error) {
+	pairs, err := r.rdb.ZrevrangebyscoreWithScoresAndLimitCtx(ctx, key, math.MinInt64, maxScore, 0, limit)
+	if err != nil {
+		return nil, err
+	}
+	idx := r.pairsToIndexes(pairs)
+	if len(idx) < limit {
+		return idx, nil
+	}
+	edge := idx[len(idx)-1].Score
+	group, err := r.rdb.ZrevrangebyscoreWithScoresAndLimitCtx(ctx, key, edge, edge, 0, tieFetchLimit)
+	if err != nil {
+		return nil, err
+	}
+	kept := make([]types.FeedIndex, 0, len(idx)+len(group))
+	for _, x := range idx {
+		if x.Score > edge {
+			kept = append(kept, x)
+		}
+	}
+	return append(kept, r.pairsToIndexes(group)...), nil
+}
+
+func cut(xs []types.FeedIndex, limit int) []types.FeedIndex {
+	if len(xs) > limit {
+		return xs[:limit]
+	}
+	return xs
+}
+
+// sortByScoreThenID 按 (score, video_id) 倒序排。Redis 对同分成员按字符串字典序排，
+// 位数不同的 ID 字典序和数值序不一致，所以要在这里按数值重排一次。
+func sortByScoreThenID(xs []types.FeedIndex) []types.FeedIndex {
+	sort.SliceStable(xs, func(i, j int) bool {
+		if xs[i].Score != xs[j].Score {
+			return xs[i].Score > xs[j].Score
+		}
+		return xs[i].VideoID > xs[j].VideoID
+	})
+	return xs
 }
 
 // RemoveFromGlobalPool 从候选池移除视频（下架/删除时调用，当前项目无删除逻辑，预留）。
@@ -180,39 +281,16 @@ func (r *FeedRepo) CleanupExpiredHotVideos(ctx context.Context, cutoffMs int64, 
 	return nil
 }
 
-// GetHotVideosByCursor 从 hot:videos 取热度分 <= cursorScore 的索引，按热度倒序。
-// Redis ZSet 只能按 score 范围查询，同分场景下多取 hotFetchFactor*limit 条，
-// 由调用方按 (score, video_id) < (cursorScore, cursorVideoID) 精断后截断。
+// GetHotVideosByCursor 从 hot:videos 取 (热度分, video_id) 严格小于游标的索引，按热度倒序。
+// cursorVideoID 为 0 表示第一页（热度分本身可能是 0，不能用它判断）。
+//
+// 修复前把上下界传反了：go-zero 的参数是 (min, max)，原来传的是 (cursorScore-1, -inf)，
+// 相当于 ZREVRANGEBYSCORE key -inf cursorScore-1，max < min，永远返回空，热门榜一直在走 MySQL 兜底（s08）。
 func (r *FeedRepo) GetHotVideosByCursor(ctx context.Context, cursorScore, cursorVideoID int64, limit int) ([]types.FeedIndex, error) {
-	// 先取严格小于 cursorScore 的部分
-	pairs, err := r.rdb.ZrevrangebyscoreWithScoresAndLimitCtx(
-		ctx, hotVideosKey, cursorScore-1, math.MinInt64, 0, limit)
-	if err != nil {
-		return nil, err
+	if cursorVideoID == 0 {
+		cursorScore = 0
 	}
-
-	// 如果 cursorScore 为 0 表示首页，直接返回；否则补足同分按 video_id 过滤的部分
-	if cursorScore == 0 {
-		return r.pairsToIndexes(pairs), nil
-	}
-
-	// 取同分部分，客户端过滤
-	tiePairs, err := r.rdb.ZrevrangebyscoreWithScoresAndLimitCtx(
-		ctx, hotVideosKey, cursorScore, cursorScore, 0, limit*hotFetchFactor)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range tiePairs {
-		id, err := strconv.ParseInt(p.Key, 10, 64)
-		if err != nil {
-			continue
-		}
-		if id < cursorVideoID {
-			pairs = append(pairs, p)
-		}
-	}
-
-	return r.pairsToIndexes(pairs), nil
+	return r.pageBefore(ctx, hotVideosKey, cursorScore, cursorVideoID, limit)
 }
 
 func (r *FeedRepo) pairsToIndexes(pairs []redis.Pair) []types.FeedIndex {

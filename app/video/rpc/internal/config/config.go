@@ -69,6 +69,8 @@ type KafkaConfig struct {
 	VisitTopic string `json:"VisitTopic"`
 	// TrackingTopic 埋点事件 topic（由 Gateway 发送，本服务消费）。
 	TrackingTopic string `json:"TrackingTopic"`
+	// FollowTopic 关注 / 取关事件 topic（由 Gateway 发送，本服务消费后修正收件箱）；为空时用默认值（s08）。
+	FollowTopic string `json:",optional"`
 	// GroupID 消费组 ID。
 	GroupID string `json:"GroupID"`
 	// Enable 是否启用 Kafka 事件链路。

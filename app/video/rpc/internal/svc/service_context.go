@@ -190,7 +190,12 @@ func consumerTopics(c config.Config) []appkafka.ConsumerTopicConfig {
 			{Topic: event.DefaultVideoVisitTopic},
 		}
 	}
-	return topics
+	// 关注 / 取关事件，用来修正收件箱（s08）
+	follow := c.Kafka.FollowTopic
+	if follow == "" {
+		follow = event.DefaultFollowInboxTopic
+	}
+	return append(topics, appkafka.ConsumerTopicConfig{Topic: follow})
 }
 
 const (

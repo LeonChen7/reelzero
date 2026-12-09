@@ -52,6 +52,7 @@ Kafka:
   - "${KAFKA_BROKERS}"
   Topic: "video-hot-score-recalc"
   TrackingTopic: "tracking-events"
+  FollowTopic: "video-follow-inbox"
   Enable: true
 
 # 链路追踪:go-zero 内置 Telemetry(OTLP gRPC 导出,可接 Tempo/Jaeger)

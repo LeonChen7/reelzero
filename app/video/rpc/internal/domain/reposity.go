@@ -10,7 +10,7 @@ import (
 
 
 type IVideoRepo interface {
-	CreateVideoFromParams(ctx context.Context, videoID, authorID int64, videoURL, coverURL, title, description string) error
+	CreateVideoFromParams(ctx context.Context, videoID, authorID int64, videoURL, coverURL, title, description string, createdAt time.Time) error
 	SearchVideosByKeyword(ctx context.Context, keyword string, pageNum, pageSize int32) ([]types.VideoBaseinfo, int64, error)
 	GetVideosByIDs(ctx context.Context, videoIDs []int64) ([]types.VideoBaseinfo, error)
 	GetVideosByAuthorID(ctx context.Context, authorID int64, pageNum, pageSize int32) ([]types.VideoBaseinfo, int64, error)
@@ -91,8 +91,8 @@ type ISeenRepo interface {
 type IFeedRepo interface {
 	// AddToGlobalPool 发布成功后写入候选池，并裁剪窗口外成员。
 	AddToGlobalPool(ctx context.Context, videoID int64, publishAt time.Time) error
-	// GetGlobalPool 取候选池 (lastTimeMs, +inf] 范围内按 score 倒序的索引。
-	GetGlobalPool(ctx context.Context, lastTimeMs int64, limit int) ([]types.FeedIndex, error)
+	// GetGlobalPool 取候选池里 (score, video_id) 严格小于游标的索引，按倒序；游标全 0 表示第一页。
+	GetGlobalPool(ctx context.Context, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error)
 	// RemoveFromGlobalPool 从候选池移除视频（下架/删除时调用）。
 	RemoveFromGlobalPool(ctx context.Context, videoID int64) error
 	// PoolLen 返回候选池当前成员数。
@@ -101,12 +101,15 @@ type IFeedRepo interface {
 	AddToUserInbox(ctx context.Context, uid, videoID int64, publishAt time.Time) error
 	// FanoutInbox 批量扇出：将视频一次性写入多个用户的收件箱（pipeline 合并 RTT）。
 	FanoutInbox(ctx context.Context, videoID int64, userIDs []int64, publishAt time.Time) error
-	// GetUserInbox 取用户收件箱 (lastTimeMs, +inf] 范围内按 score 倒序的索引。
-	GetUserInbox(ctx context.Context, uid, lastTimeMs int64, limit int) ([]types.FeedIndex, error)
+	// GetUserInbox 取用户收件箱里 (score, video_id) 严格小于游标的索引，按倒序；游标全 0 表示第一页。
+	GetUserInbox(ctx context.Context, uid, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error)
+	// AddToInbox 把若干视频写进一个用户的收件箱（关注时回填）。
+	AddToInbox(ctx context.Context, uid int64, videos []types.FeedIndex) error
+	// RemoveFromInbox 从一个用户的收件箱删掉若干视频（取关时清理）。
+	RemoveFromInbox(ctx context.Context, uid int64, videoIDs []int64) error
 	// RefreshHotScore 覆盖更新视频热度分与最后活跃时间。
 	RefreshHotScore(ctx context.Context, videoID int64, score int64, activeAt time.Time) error
-	// GetHotVideosByCursor 从 hot:videos 取热度分 <= cursorScore 的索引，按热度倒序。
-	// 返回数量会略多于 limit，供调用方按 video_id 做同分精断。
+	// GetHotVideosByCursor 从 hot:videos 取 (热度分, video_id) 严格小于游标的索引，按热度倒序；cursorVideoID 为 0 表示第一页。
 	GetHotVideosByCursor(ctx context.Context, cursorScore, cursorVideoID int64, limit int) ([]types.FeedIndex, error)
 	// CleanupExpiredHotVideos 清理超过 cutoffMs 未活跃的成员，并只保留 Top keepTopN。
 	CleanupExpiredHotVideos(ctx context.Context, cutoffMs int64, keepTopN int) error

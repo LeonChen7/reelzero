@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"go_zero-tiktok/pkg/testutil"
 )
@@ -138,4 +139,34 @@ func TestGetVideoByLastTime_CursorPath(t *testing.T) {
 		_, _, err := GetVideoByLastTime(context.Background(), db, "not-a-time", 1, 10)
 		testutil.AssertErr(t, err)
 	})
+}
+
+// TestGetVideosByCursor_PagesToTheEnd 按 (created_at, video_id) 游标一页页翻到底（L-s08-cursor）。
+// 修复前参数是毫秒整数，和 DATETIME 列比较：MySQL 转不成日期，SQLite 里整数永远小于文本，
+// 两边都是第二页起返回空。这里还放了同一毫秒发布的几个视频，检查 video_id 精断。
+func TestGetVideosByCursor_PagesToTheEnd(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	base := time.UnixMilli(1796700000123)
+	for i := int64(1); i <= 7; i++ {
+		v := newVideo(i, 100, fmt.Sprintf("v%d", i), "")
+		v.CreatedAt = base.Add(time.Duration(i/2) * time.Millisecond) // 2、3 同一毫秒，4、5 同一毫秒……
+		testutil.AssertNoErr(t, CreateVideo(ctx, db, v))
+	}
+
+	var got []int64
+	var beforeMs, beforeID int64
+	for page := 0; page < 10; page++ {
+		videos, err := GetVideosByCursor(ctx, db, beforeMs, beforeID, 3)
+		testutil.AssertNoErr(t, err)
+		if len(videos) == 0 {
+			break
+		}
+		for _, v := range videos {
+			got = append(got, v.VideoID)
+		}
+		last := videos[len(videos)-1]
+		beforeMs, beforeID = last.CreatedAt.UnixMilli(), last.VideoID
+	}
+	testutil.AssertEqual(t, fmt.Sprint(got), "[7 6 5 4 3 2 1]")
 }

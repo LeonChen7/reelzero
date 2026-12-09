@@ -56,6 +56,43 @@ func (p *kafkaHotScoreRecalcProducer) Close() error {
 	return p.producer.Close()
 }
 
+// FollowInboxProducer 关注 / 取关事件生产者（s08）。
+type FollowInboxProducer interface {
+	Send(ctx context.Context, userID, authorID int64, follow bool) error
+	Close() error
+}
+
+type kafkaFollowInboxProducer struct {
+	producer *kafka.Producer
+	topic    string
+}
+
+// NewKafkaFollowInboxProducer 创建关注事件生产者。
+func NewKafkaFollowInboxProducer(brokers []string, topic string) *kafkaFollowInboxProducer {
+	if topic == "" {
+		topic = event.DefaultFollowInboxTopic
+	}
+	return &kafkaFollowInboxProducer{producer: kafka.NewProducer(brokers, topic), topic: topic}
+}
+
+// WatchErrors 记录异步发送失败（s07 接上了 Completion，这里才收得到）。
+func (p *kafkaFollowInboxProducer) WatchErrors() {
+	go func() {
+		for err := range p.producer.Errors() {
+			appLogger.Errorf("Kafka 关注事件发送失败: %v", err)
+		}
+	}()
+}
+
+func (p *kafkaFollowInboxProducer) Send(ctx context.Context, userID, authorID int64, follow bool) error {
+	e := event.FollowInboxEvent{UserID: userID, AuthorID: authorID, Follow: follow}
+	return p.producer.SendMessage(ctx, e.ToKafkaEvent(p.topic))
+}
+
+func (p *kafkaFollowInboxProducer) Close() error {
+	return p.producer.Close()
+}
+
 // TrackingEventProducer 埋点事件生产者接口。
 type TrackingEventProducer interface {
 	SendBatch(ctx context.Context, userID int64, events []types.TrackingEventRequest) error

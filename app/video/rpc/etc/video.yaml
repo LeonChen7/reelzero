@@ -31,6 +31,7 @@ Kafka:
   HotScoreTopic: "video-hot-score-recalc"
   VisitTopic: "video-visit-events"
   TrackingTopic: "tracking-events"
+  FollowTopic: "video-follow-inbox"
   GroupID: "video-hot-score-consumer-group"
   Enable: true
   WorkerCount: 10

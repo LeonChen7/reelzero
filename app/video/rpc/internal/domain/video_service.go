@@ -61,8 +61,10 @@ func NewVideoService(
 // 候选池写入失败不阻断发布（DB 是主数据源，Redis 是加速层）。
 // 返回发布时刻 publishAt，供 gateway 编排扇出时保证 feed:global 与 feed:inbox 的 score 一致。
 func (s *VideoService) PublishVideo(ctx context.Context, videoID, authorID int64, videoObjectKey, coverObjectKey, title, description string) (time.Time, error) {
-	publishAt := time.Now()
-	if err := s.videoRepo.CreateVideoFromParams(ctx, videoID, authorID, videoObjectKey, coverObjectKey, title, description); err != nil {
+	// 截到毫秒：MySQL 的 datetime(3) 只存到毫秒（而且是四舍五入），Redis 索引的 score 也是毫秒。
+	// 两边必须是同一个值，Feed 从 Redis 翻到 MySQL 兜底时才不会漏掉或重复边界上的视频（s08）。
+	publishAt := time.Now().Truncate(time.Millisecond)
+	if err := s.videoRepo.CreateVideoFromParams(ctx, videoID, authorID, videoObjectKey, coverObjectKey, title, description, publishAt); err != nil {
 		return time.Time{}, err
 	}
 	if err := s.popularRepo.CreatePopularVideo(ctx, videoID); err != nil {
@@ -96,6 +98,43 @@ func (s *VideoService) FanoutToUsers(ctx context.Context, videoID int64, userIDs
 		return err
 	}
 	return nil
+}
+
+const (
+	// followBackfill 关注一个人时，把他最近的多少条视频补进关注者的收件箱
+	followBackfill = 20
+	// unfollowScan 取关时检查对方最近的多少条视频。收件箱最多 500 条，更早的不可能还在里面
+	unfollowScan = 500
+)
+
+// SyncFollowInbox 关注 / 取关之后修正关注者的收件箱（s08）。
+//
+// 推模式只在“发布那一刻”把视频推给当时的粉丝。所以修复前：新关注一个人，看不到他之前发的任何视频；
+// 取关之后，他的视频还一直留在你的关注流里。关注时回填对方最近的 followBackfill 条，取关时把对方的视频删掉。
+func (s *VideoService) SyncFollowInbox(ctx context.Context, userID, authorID int64, follow bool) error {
+	if s.feedRepo == nil || userID <= 0 || authorID <= 0 || userID == authorID {
+		return nil
+	}
+	limit := int32(followBackfill)
+	if !follow {
+		limit = unfollowScan
+	}
+	videos, _, err := s.videoRepo.GetVideosByAuthorID(ctx, authorID, 1, limit)
+	if err != nil {
+		return err
+	}
+	if follow {
+		idx := make([]types.FeedIndex, 0, len(videos))
+		for _, v := range videos {
+			idx = append(idx, types.FeedIndex{VideoID: v.VideoID, Score: v.PublishedAtMs})
+		}
+		return s.feedRepo.AddToInbox(ctx, userID, idx)
+	}
+	ids := make([]int64, 0, len(videos))
+	for _, v := range videos {
+		ids = append(ids, v.VideoID)
+	}
+	return s.feedRepo.RemoveFromInbox(ctx, userID, ids)
 }
 
 // IncreaseVideoVisitCount 同步增加视频访问量，并触发热度分重算。

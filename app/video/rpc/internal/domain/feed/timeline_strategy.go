@@ -4,12 +4,13 @@ import (
 	"context"
 
 	"go_zero-tiktok/pkg/contract"
+	"go_zero-tiktok/pkg/xerr"
 
 	"github.com/zeromicro/go-zero/core/logx"
 )
 
-// TimelineStrategy 时间线策略：基于 feed:global 候选池与 MySQL 兜底，按发布时间倒序返回。
-// 为兼容旧接口，有登录态时会合并 feed:inbox:{uid} 关注收件箱。
+// TimelineStrategy 时间线策略：按发布时间倒序返回全站视频。
+// 先读 Redis 的 feed:global 候选池（最近 7 天），翻到池子底部后用同一个游标接着查 MySQL。
 type TimelineStrategy struct {
 	videoRepo   domainVideoRepo
 	popularRepo domainPopularRepo
@@ -31,13 +32,28 @@ func (s *TimelineStrategy) Name() string {
 }
 
 // GetFeed 读取时间线 Feed 一页。
+//
+// 游标是 (发布时间毫秒, video_id)，Redis 和 MySQL 用同一个比较 (score, id) < (cursor)，
+// 所以从候选池翻到 MySQL 时首尾相接，不重复也不遗漏（s08）。
+//
+// 修复前登录用户还会合并自己的收件箱。收件箱里的视频在 7 天内都已经在候选池里，合并不增加任何内容；
+// 超过 7 天后候选池翻完了、收件箱还有，这几页就只剩关注的人的旧视频，接着 MySQL 又从收件箱的末尾开始，
+// 中间别人发的视频被整段跳过。时间线本来就是全站的，不需要收件箱。
 func (s *TimelineStrategy) GetFeed(ctx context.Context, viewerID int64, cursor string, limit int32) (*Result, error) {
 	parsedCursor, err := DecodeTimelineCursor(cursor)
 	if err != nil {
 		return nil, err
 	}
+	if limit <= 0 || limit > 100 {
+		return nil, xerr.NewInvalidParam("每页数量必须在1-100之间")
+	}
 
-	videos, populars, hasMore, err := s.getFeedFromPools(ctx, viewerID, parsedCursor, limit)
+	var beforeMs, beforeID int64
+	if parsedCursor != nil {
+		beforeMs, beforeID = parsedCursor.PublishedAt, parsedCursor.VideoID
+	}
+
+	videos, hasMore, next, err := s.page(ctx, beforeMs, beforeID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -47,126 +63,52 @@ func (s *TimelineStrategy) GetFeed(ctx context.Context, viewerID int64, cursor s
 		total = int64(len(videos)) + 1 // 兼容旧 total 语义：还有下一页时多 1
 	}
 
-	var nextCursor string
-	if len(videos) > 0 {
-		last := videos[len(videos)-1]
-		lastMs, err := lastPublishedAtMs(last.CreatedAt)
-		if err != nil {
-			logx.Errorf("parse last video created_at failed: %v", err)
-		} else {
-			nextCursor = EncodeTimelineCursor(&TimelineCursor{
-				PublishedAt: lastMs,
-				VideoID:     last.VideoID,
-			})
-		}
-	}
-
 	return &Result{
 		Videos:     videos,
-		Populars:   populars,
-		NextCursor: nextCursor,
+		Populars:   batchGetPopulars(ctx, videos, s.popularRepo),
+		NextCursor: next,
 		HasMore:    hasMore,
 		Total:      total,
 	}, nil
 }
 
-// getFeedFromPools 从 Redis 索引取视频，候选池不足时走 MySQL 复合游标兜底。
-// 有登录态时合并 feed:global 与 feed:inbox:{viewerID}。
-func (s *TimelineStrategy) getFeedFromPools(ctx context.Context, viewerID int64, cursor *TimelineCursor, pageSize int32) ([]types.VideoBaseinfo, []types.VideoPopular, bool, error) {
-	var lastTimeMs, lastVideoID int64
-	if cursor != nil {
-		lastTimeMs = cursor.PublishedAt
-		lastVideoID = cursor.VideoID
-	}
-
+// page 先查候选池，候选池在这个游标之后没有数据（或 Redis 出错）时查 MySQL。都多取一条来判断还有没有下一页。
+func (s *TimelineStrategy) page(ctx context.Context, beforeMs, beforeID int64, limit int32) ([]types.VideoBaseinfo, bool, string, error) {
 	if s.feedRepo != nil {
-		videos, populars, hasMore, err := s.getFeedFromRedis(ctx, viewerID, lastTimeMs, pageSize)
+		indexes, err := s.feedRepo.GetGlobalPool(ctx, beforeMs, beforeID, int(limit)+1)
 		if err != nil {
 			logx.Errorf("get feed from redis failed, fallback to db: %v", err)
-		} else if len(videos) > 0 {
-			return videos, populars, hasMore, nil
+		} else if len(indexes) > 0 {
+			hasMore := len(indexes) > int(limit)
+			if hasMore {
+				indexes = indexes[:limit]
+			}
+			ids := make([]int64, 0, len(indexes))
+			for _, idx := range indexes {
+				ids = append(ids, idx.VideoID)
+			}
+			videos, err := s.videoRepo.GetVideosByIDs(ctx, ids)
+			if err != nil {
+				return nil, false, "", err
+			}
+			// 候选池只有最近 7 天。这一页取完、池子里没有更多了，但 MySQL 里还有更早的视频，
+			// 所以 hasMore 恒为 true：下一页会用同一个游标落到 MySQL，真的没有了再返回 false。
+			return videos, true, cursorAfter(indexes), nil
 		}
 	}
 
-	// 兜底：MySQL 复合游标分页
-	videos, err := s.videoRepo.GetVideosByCursor(ctx, lastTimeMs, lastVideoID, pageSize)
+	videos, err := s.videoRepo.GetVideosByCursor(ctx, beforeMs, beforeID, limit+1)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, false, "", err
 	}
-	populars := batchGetPopulars(ctx, videos, s.popularRepo)
-	return videos, populars, false, nil
+	hasMore := len(videos) > int(limit)
+	if hasMore {
+		videos = videos[:limit]
+	}
+	next := ""
+	if len(videos) > 0 {
+		last := videos[len(videos)-1]
+		next = EncodeTimelineCursor(&TimelineCursor{PublishedAt: last.PublishedAtMs, VideoID: last.VideoID})
+	}
+	return videos, hasMore, next, nil
 }
-
-// getFeedFromRedis 从 Redis 候选池读取并合并。
-func (s *TimelineStrategy) getFeedFromRedis(ctx context.Context, viewerID int64, lastTimeMs int64, pageSize int32) ([]types.VideoBaseinfo, []types.VideoPopular, bool, error) {
-	global, err := s.feedRepo.GetGlobalPool(ctx, lastTimeMs, int(pageSize)+1)
-	if err != nil {
-		return nil, nil, false, err
-	}
-
-	var inbox []types.FeedIndex
-	if viewerID > 0 {
-		inbox, err = s.feedRepo.GetUserInbox(ctx, viewerID, lastTimeMs, int(pageSize)+1)
-		if err != nil {
-			return nil, nil, false, err
-		}
-	}
-
-	merged, hasMore := mergeFeedIndexes(global, inbox, pageSize)
-	if len(merged) == 0 {
-		return nil, nil, false, nil
-	}
-
-	videoIDs := make([]int64, 0, len(merged))
-	for _, fi := range merged {
-		videoIDs = append(videoIDs, fi.VideoID)
-	}
-
-	videos, err := s.videoRepo.GetVideosByIDs(ctx, videoIDs)
-	if err != nil {
-		return nil, nil, false, err
-	}
-
-	populars := batchGetPopulars(ctx, videos, s.popularRepo)
-	return videos, populars, hasMore, nil
-}
-
-// mergeFeedIndexes 将两条按 score 倒序的流按 score 归并、去重，截取前 limit 条。
-func mergeFeedIndexes(global, inbox []types.FeedIndex, limit int32) ([]types.FeedIndex, bool) {
-	cap := len(global) + len(inbox)
-	merged := make([]types.FeedIndex, 0, cap)
-	i, j := 0, 0
-	for i < len(global) && j < len(inbox) {
-		a, b := global[i], inbox[j]
-		switch {
-		case a.VideoID == b.VideoID:
-			merged = append(merged, a)
-			i++
-			j++
-		case a.Score > b.Score:
-			merged = append(merged, a)
-			i++
-		default:
-			merged = append(merged, b)
-			j++
-		}
-		if len(merged) > int(limit) {
-			return merged[:limit], true
-		}
-	}
-	for ; i < len(global); i++ {
-		merged = append(merged, global[i])
-		if len(merged) > int(limit) {
-			return merged[:limit], true
-		}
-	}
-	for ; j < len(inbox); j++ {
-		merged = append(merged, inbox[j])
-		if len(merged) > int(limit) {
-			return merged[:limit], true
-		}
-	}
-
-	return merged, false
-}
-
