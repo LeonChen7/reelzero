@@ -33,6 +33,10 @@ type commitCoordinator struct {
 	pending     map[int]map[int64]struct{} // partition -> 已处理但未达到提交条件的 offset
 	base        map[int]int64              // partition -> 下一个应提交的 offset
 	initialized map[int]bool               // partition -> base 是否已初始化
+
+	// commitMu 让同一个 coordinator 的 Commit 串行执行；committed 记录已经成功提交到 broker 的最大 offset（s07）
+	commitMu  sync.Mutex
+	committed map[int]int64
 }
 
 func newCommitCoordinator() *commitCoordinator {
@@ -40,7 +44,26 @@ func newCommitCoordinator() *commitCoordinator {
 		pending:     make(map[int]map[int64]struct{}),
 		base:        make(map[int]int64),
 		initialized: make(map[int]bool),
+		committed:   make(map[int]int64),
 	}
+}
+
+// commitIfNewer 只在 to 比已提交的位置新时才调用 commit，并且一次只允许一个 commit 在执行（s07）。
+//
+// markDone 在锁里算出“可以提交到 to”，真正的 Commit 是一次网络调用，在锁外执行。修复前两个 worker 几乎同时完成时：
+// A 算出 to=2、B 算出 to=3，B 的 Commit 先发出去，A 的后到，broker 上的位置从 3 退回 2。
+// 进程这时候重启，offset 3 会被再处理一遍。修复后 A 发现 3 已经提交过，直接放弃。
+func (c *commitCoordinator) commitIfNewer(partition int, to int64, commit func() error) error {
+	c.commitMu.Lock()
+	defer c.commitMu.Unlock()
+	if last, ok := c.committed[partition]; ok && to <= last {
+		return nil
+	}
+	if err := commit(); err != nil {
+		return err
+	}
+	c.committed[partition] = to
+	return nil
 }
 
 // init 初始化 partition 的起点 offset（首个被 fetch 到的 offset）。
@@ -123,6 +146,16 @@ func (p *Partition) Start(ctx context.Context) {
 
 			event, err := p.reader.Fetch(ctx)
 			if err != nil {
+				var bad *DecodeError
+				if errors.As(err, &bad) {
+					// 解析不了的消息（poison message）：记日志后跳过，但它的 offset 也必须算作“处理完”。
+					// 修复前这里只打日志、sleep 2 秒，这个 offset 既不 init 也不 markDone，
+					// 连续前缀在它这里断开：这个分区之后的消息全部处理成功，offset 却永远提交不上去（s07）。
+					appLogger.Errorf("skip undecodable message: %v", bad)
+					coord.init(bad.Msg.Partition, bad.Msg.Offset)
+					p.commitFunc(ctx, coord, bad.Msg)()
+					continue
+				}
 				if errors.Is(err, context.DeadlineExceeded) {
 					continue
 				}
@@ -162,7 +195,10 @@ func (p *Partition) commitFunc(ctx context.Context, coord *commitCoordinator, ms
 		if !ok {
 			return
 		}
-		if err := p.reader.Commit(ctx, &Message{Topic: msg.Topic, Partition: msg.Partition, Offset: to}); err != nil {
+		err := coord.commitIfNewer(msg.Partition, to, func() error {
+			return p.reader.Commit(ctx, &Message{Topic: msg.Topic, Partition: msg.Partition, Offset: to})
+		})
+		if err != nil {
 			appLogger.Errorf("commit message failed: partition=%d offset=%d err=%v", msg.Partition, to, err)
 		}
 	}

@@ -3,11 +3,25 @@ package kafka
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"go_zero-tiktok/pkg/xerr"
 
 	kafkaGo "github.com/segmentio/kafka-go"
 )
+
+// DecodeError 消息取到了，但 Value 不是合法的事件 JSON（poison message）。
+// Msg 只带位置信息（topic / partition / offset / key），没有内容。
+type DecodeError struct {
+	Msg *Message
+	Err error
+}
+
+func (e *DecodeError) Error() string {
+	return fmt.Sprintf("decode kafka message topic=%s partition=%d offset=%d: %v", e.Msg.Topic, e.Msg.Partition, e.Msg.Offset, e.Err)
+}
+
+func (e *DecodeError) Unwrap() error { return e.Err }
 
 type KafkaReader struct {
 	r *kafkaGo.Reader
@@ -50,9 +64,12 @@ func (k *KafkaReader) Fetch(ctx context.Context) (*Event, error) {
 	}
 
 	var event Event
-	err = json.Unmarshal(m.Value, &event)
-	if err != nil {
-		return nil, xerr.Wrap(err, "KafkaReader.Fetch.Unmarshal")
+	if err := json.Unmarshal(m.Value, &event); err != nil {
+		// 带上消息的位置返回：调用方需要知道是哪个 offset 坏了，才能跳过它并继续提交（s07）
+		return nil, &DecodeError{
+			Msg: &Message{Topic: m.Topic, Partition: m.Partition, Offset: m.Offset, Key: m.Key},
+			Err: err,
+		}
 	}
 
 	if event.Msg == nil {

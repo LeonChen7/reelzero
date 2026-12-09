@@ -3,6 +3,7 @@ package kafka
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	appLogger "go_zero-tiktok/pkg/logger"
@@ -73,25 +74,40 @@ func NewProducerWithConfig(cfg ProducerConfig) *Producer {
 	}
 
 	// 说明：本封装按 cfg.Async 决定是否异步写；由调用方根据场景选择。
-	// 例如埋点事件在 gateway 侧通过 goroutine 异步发送（见 kafka_adapter.go），
-	// 而 Producer 内部保持 cfg.Async 的语义，WriteMessages 在异步模式下立即入缓冲。
+	// 异步模式下 WriteMessages 只把消息放进缓冲就返回，不会因为 broker 慢而阻塞调用方，
+	// 所以调用方不需要再自己开 goroutine 发送（s07）。
 	errCh := make(chan error, producerErrQueueSize)
 
-	return &Producer{
-		writer: &kafka.Writer{
-			Addr:         kafka.TCP(cfg.Brokers...),
-			Topic:        cfg.Topic,
-			Balancer:     balancer,
-			WriteTimeout: cfg.WriteTimeout,
-			ReadTimeout:  cfg.ReadTimeout,
-			RequiredAcks: kafka.RequiredAcks(cfg.RequiredAcks),
-			Async:        cfg.Async,
-			BatchSize:    cfg.BatchSize,
-			BatchBytes:   int64(cfg.BatchBytes),
-			BatchTimeout: cfg.BatchTimeout,
-			ErrorLogger:  kafka.LoggerFunc(func(format string, a ...interface{}) { appLogger.Errorf("[kafka] write error: "+format, a...) }),
-		},
-		errCh: errCh,
+	p := &Producer{errCh: errCh}
+	p.writer = &kafka.Writer{
+		Addr:         kafka.TCP(cfg.Brokers...),
+		Topic:        cfg.Topic,
+		Balancer:     balancer,
+		WriteTimeout: cfg.WriteTimeout,
+		ReadTimeout:  cfg.ReadTimeout,
+		RequiredAcks: kafka.RequiredAcks(cfg.RequiredAcks),
+		Async:        cfg.Async,
+		BatchSize:    cfg.BatchSize,
+		BatchBytes:   int64(cfg.BatchBytes),
+		BatchTimeout: cfg.BatchTimeout,
+		ErrorLogger:  kafka.LoggerFunc(func(format string, a ...interface{}) { appLogger.Errorf("[kafka] write error: "+format, a...) }),
+		// 异步模式下 WriteMessages 只是放进缓冲，真正的发送结果只能从 Completion 拿到。
+		// 修复前没设 Completion，Errors() 通道永远是空的，几处 WatchErrors 一直收不到任何错误（s07）。
+		Completion: p.onCompletion,
+	}
+	return p
+}
+
+// onCompletion 由 kafka-go 的后台 goroutine 调用；不能阻塞它，通道满了就丢弃并打日志。
+func (k *Producer) onCompletion(msgs []kafka.Message, err error) {
+	if err == nil {
+		return
+	}
+	failed := fmt.Errorf("deliver %d message(s) to %s: %w", len(msgs), k.writer.Topic, err)
+	select {
+	case k.errCh <- failed:
+	default:
+		appLogger.Errorf("kafka error channel full, dropping: %v", failed)
 	}
 }
 
@@ -107,9 +123,17 @@ func NewProducer(brokers []string, topic string) *Producer {
 }
 
 func (k *Producer) SendMessage(ctx context.Context, m *Event) error {
-	payload, err := k.MarshalMessage(m)
-	if err != nil {
-		return xerr.Wrap(err, "Producer.SendMessage.Marshal")
+	return k.SendMessages(ctx, m)
+}
+
+// SendMessages 一次 WriteMessages 写多条消息（s07）。
+//
+// 异步模式下 WriteMessages 把消息放进缓冲就返回，但放之前要知道 topic 有几个分区：
+// kafka-go 会查一次元数据（默认缓存 6 秒）。缓存过期又连不上 broker 时，这一步会一直等到 ctx 结束
+// 或拨号超时（默认 3 秒）。逐条调用 SendMessage 发 100 个埋点，最坏要等 100 次；合成一次调用只等一次。
+func (k *Producer) SendMessages(ctx context.Context, events ...*Event) error {
+	if len(events) == 0 {
+		return nil
 	}
 
 	// A producer span, plus the trace context in the message headers, so the
@@ -117,22 +141,31 @@ func (k *Producer) SendMessage(ctx context.Context, m *Event) error {
 	ctx, span := tracer.Start(ctx, "kafka.produce "+k.writer.Topic,
 		oteltrace.WithSpanKind(oteltrace.SpanKindProducer),
 		oteltrace.WithAttributes(attribute.String("messaging.system", "kafka"),
-			attribute.String("messaging.destination.name", k.writer.Topic)))
+			attribute.String("messaging.destination.name", k.writer.Topic),
+			attribute.Int("messaging.batch.message_count", len(events))))
 	defer span.End()
 
-	err = k.writer.WriteMessages(ctx, kafka.Message{
-		Key:     m.Msg.Key,
-		Value:   payload,
-		Headers: injectTraceHeaders(ctx),
-	})
+	msgs := make([]kafka.Message, 0, len(events))
+	for _, m := range events {
+		payload, err := k.MarshalMessage(m)
+		if err != nil {
+			span.RecordError(err)
+			return xerr.Wrap(err, "Producer.SendMessage.Marshal")
+		}
+		msgs = append(msgs, kafka.Message{
+			Key:     m.Msg.Key,
+			Value:   payload,
+			Headers: injectTraceHeaders(ctx),
+		})
+	}
+
+	err := k.writer.WriteMessages(ctx, msgs...)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
-	}
-	// 诊断：异步模式下 WriteMessages 通常返回 nil（仅入缓冲），但若 broker 不可达/连接失败会在此报错。
-	// 显式打日志，便于联调时确认是否真的发送失败。
-	if err != nil {
-		appLogger.Errorf("Kafka WriteMessages 失败 topic=%s key=%s err=%v", k.writer.Topic, string(m.Msg.Key), err)
+		// 异步模式下这里的错误只来自“放进缓冲之前”：元数据查询失败、消息过大、Writer 已关闭。
+		// 真正发往 broker 的失败走 Completion → Errors()。
+		appLogger.Errorf("Kafka WriteMessages 失败 topic=%s n=%d err=%v", k.writer.Topic, len(msgs), err)
 		return xerr.Wrap(err, "Producer.SendMessage.WriteMessages")
 	}
 	return nil
@@ -145,7 +178,8 @@ func (k *Producer) Errors() <-chan error {
 	return k.errCh
 }
 
-// Close 关闭 Producer
+// Close 关闭 Producer：先把缓冲里的消息发完（kafka-go 的 Close 会等所有 Completion 回调返回），
+// 再关闭错误通道，WatchErrors 里的 range 随之退出。顺序不能反：先关通道，回调再往里写会 panic。
 func (k *Producer) Close() error {
 	err := k.writer.Close()
 	close(k.errCh)

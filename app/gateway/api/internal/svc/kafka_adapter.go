@@ -2,7 +2,6 @@ package svc
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"go_zero-tiktok/app/gateway/api/internal/types"
@@ -67,8 +66,15 @@ type TrackingEventProducer interface {
 type kafkaTrackingEventProducer struct {
 	producer *kafka.Producer
 	topic    string
-	wg       sync.WaitGroup
 }
+
+// noopTrackingEventProducer Kafka 没启用时的空实现：埋点直接丢弃。
+type noopTrackingEventProducer struct{}
+
+func (noopTrackingEventProducer) SendBatch(context.Context, int64, []types.TrackingEventRequest) error {
+	return nil
+}
+func (noopTrackingEventProducer) Close() error { return nil }
 
 // NewKafkaTrackingEventProducer 创建 Kafka 埋点事件生产者。
 func NewKafkaTrackingEventProducer(brokers []string, topic string) *kafkaTrackingEventProducer {
@@ -91,33 +97,30 @@ func (p *kafkaTrackingEventProducer) WatchErrors() {
 }
 
 func (p *kafkaTrackingEventProducer) SendBatch(ctx context.Context, userID int64, events []types.TrackingEventRequest) error {
-	if len(events) == 0 {
-		return nil
-	}
-	// 业务侧异步化：每个 /tracking-events 请求只起一个后台 goroutine，顺序批量发送当前这批事件，
-	// 避免每个事件都开 goroutine 导致资源失控；同时使用独立后台上下文，防止 HTTP 请求返回后
-	// request ctx 被取消导致发送失败。发送失败仅记日志（fire-and-forget），不阻断主链路。
-	p.wg.Add(1)
-	go func(userID int64, events []types.TrackingEventRequest) {
-		defer p.wg.Done()
-		sendCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		for _, ev := range events {
-			kafkaEvent := buildTrackingKafkaEvent(userID, ev, p.topic)
-			if kafkaEvent == nil {
-				continue
-			}
-			if err := p.producer.SendMessage(sendCtx, kafkaEvent); err != nil {
-				appLogger.Errorf("Kafka 埋点事件发送失败 topic=%s user=%d err=%v", p.topic, userID, err)
-			}
+	// 直接在请求的 goroutine 里发，一批事件一次 WriteMessages（s07）。
+	// Producer 是异步模式，正常情况下这一步只是放进 kafka-go 的缓冲，微秒级返回；
+	// 只有元数据缓存过期又连不上 broker 时才会等，这里最多等 trackingSendTimeout，然后丢弃这批埋点。
+	// 修复前每个请求另起一个 goroutine 逐条发：goroutine 没有上限，broker 不可用时会一直堆积。
+	// 真正发往 broker 的结果通过 Completion 进 Errors()，由 WatchErrors 记录。
+	batch := make([]*kafka.Event, 0, len(events))
+	for _, ev := range events {
+		if kafkaEvent := buildTrackingKafkaEvent(userID, ev, p.topic); kafkaEvent != nil {
+			batch = append(batch, kafkaEvent)
 		}
-	}(userID, events)
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, trackingSendTimeout)
+	defer cancel()
+	if err := p.producer.SendMessages(sendCtx, batch...); err != nil {
+		appLogger.Errorf("Kafka 埋点事件发送失败 topic=%s user=%d n=%d err=%v", p.topic, userID, len(batch), err)
+	}
 	return nil
 }
 
+// trackingSendTimeout 埋点是尽力而为的数据，不值得让请求为它多等
+const trackingSendTimeout = 500 * time.Millisecond
+
 func (p *kafkaTrackingEventProducer) Close() error {
-	// 优雅退出：等待所有后台发送 goroutine 完成后再关闭底层 Writer。
-	p.wg.Wait()
+	// kafka-go 的 Close 会先把缓冲里的消息发完
 	return p.producer.Close()
 }
 

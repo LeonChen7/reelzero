@@ -48,10 +48,12 @@ func (l *LikeVideoLogic) LikeVideo(req *types.LikeVideoRequest) (resp *types.Lik
 	// 互动成功后触发热度分重算（Kafka 事件解耦）。
 	l.svcCtx.TriggerHotScoreRecalc(l.ctx, req.VideoId)
 
-	// 创建点赞消息通知（非关键路径，失败仅记日志不影响主响应）。
-	if err := communication.CreateMessageForInteraction(l.ctx, l.svcCtx, userID, req.VideoId, "LIKE", "收到点赞", "有人点赞了你的视频"); err != nil {
-		l.Errorf("LikeVideo.CreateMessageForInteraction failed: %v", err)
-	}
+	// 点赞通知交给后台任务，不等它完成（s07）
+	communication.NotifyInteraction(l.ctx, l.svcCtx, communication.Notice{
+		SenderID: userID, VideoID: req.VideoId, Type: "LIKE",
+		Title: "收到点赞", Content: "有人点赞了你的视频",
+		EventID: communication.LikeEventID(userID, req.VideoId),
+	})
 
 	return &types.LikeVideoResponse{
 		Base: types.BaseResponse{StatusCode: 0, StatusMsg: "点赞成功"},

@@ -47,10 +47,12 @@ func (l *FavoriteVideoLogic) FavoriteVideo(req *types.FavoriteVideoRequest) (res
 	// 互动成功后触发热度分重算（Kafka 事件解耦）。
 	l.svcCtx.TriggerHotScoreRecalc(l.ctx, req.VideoId)
 
-	// 创建收藏消息通知（非关键路径，失败仅记日志不影响主响应）。
-	if err := communication.CreateMessageForInteraction(l.ctx, l.svcCtx, userID, req.VideoId, "LIKE", "收到收藏", "有人收藏了你的视频"); err != nil {
-		l.Errorf("FavoriteVideo.CreateMessageForInteraction failed: %v", err)
-	}
+	// 收藏通知交给后台任务，不等它完成（s07）。消息类型沿用 LIKE，去重键单独一类，不会和点赞互相吞掉
+	communication.NotifyInteraction(l.ctx, l.svcCtx, communication.Notice{
+		SenderID: userID, VideoID: req.VideoId, Type: "LIKE",
+		Title: "收到收藏", Content: "有人收藏了你的视频",
+		EventID: communication.FavoriteEventID(userID, req.VideoId),
+	})
 
 	return &types.FavoriteVideoResponse{
 		Base: types.BaseResponse{StatusCode: 0, StatusMsg: "收藏成功"},

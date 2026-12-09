@@ -107,17 +107,25 @@ func (m *mockReader) add(e *Event) {
 	m.events = append(m.events, e)
 }
 
+// Fetch 队列空时轮询等待，模拟真实 reader 的“阻塞到有新消息”。
+// 修复前队列一空就阻塞到 ctx 结束：测试在 Start 之后才逐条 add，拉取 goroutine 一旦追上，
+// 后面加进来的消息就再也取不到了。TestPartition_ConcurrentCommitNoLoss 因此大约三分之一的概率失败（s07）。
 func (m *mockReader) Fetch(ctx context.Context) (*Event, error) {
-	m.mu.Lock()
-	if len(m.events) > 0 {
-		e := m.events[0]
-		m.events = m.events[1:]
+	for {
+		m.mu.Lock()
+		if len(m.events) > 0 {
+			e := m.events[0]
+			m.events = m.events[1:]
+			m.mu.Unlock()
+			return e, nil
+		}
 		m.mu.Unlock()
-		return e, nil
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Millisecond):
+		}
 	}
-	m.mu.Unlock()
-	<-ctx.Done()
-	return nil, ctx.Err()
 }
 
 func (m *mockReader) Commit(ctx context.Context, msg *Message) error {
@@ -255,5 +263,30 @@ func TestPartition_OneMessageFails_NoLoss(t *testing.T) {
 		if !covered[i] {
 			t.Fatalf("offset=%d 已成功处理但未提交（丢消息）", i)
 		}
+	}
+}
+
+// 两个 worker 几乎同时完成：后算出来的更大的 offset 先提交了，先算出来的小 offset 不能再把位置拉回去（s07）。
+func TestCommitCoordinator_CommitNeverGoesBack(t *testing.T) {
+	c := newCommitCoordinator()
+	var sent []int64
+	commit := func(to int64) func() error {
+		return func() error { sent = append(sent, to); return nil }
+	}
+	if err := c.commitIfNewer(0, 3, commit(3)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.commitIfNewer(0, 2, commit(2)); err != nil {
+		t.Fatal(err)
+	}
+	// 提交失败不记账，下一次同样的位置还会再试
+	if err := c.commitIfNewer(0, 5, func() error { return errors.New("broker down") }); err == nil {
+		t.Fatal("want the commit error")
+	}
+	if err := c.commitIfNewer(0, 5, commit(5)); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(sent) != "[3 5]" {
+		t.Fatalf("sent commits %v, want [3 5]", sent)
 	}
 }

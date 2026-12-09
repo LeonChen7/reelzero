@@ -27,6 +27,8 @@ type ServiceContext struct {
 	RateLimit              rest.Middleware
 	hotScoreRecalcProducer HotScoreRecalcProducer
 	TrackingEventProducer  TrackingEventProducer
+	// Background 请求返回之后再做的事（通知等），有界并发（s07）
+	Background *BackgroundTasks
 }
 
 func NewServiceContext(c config.Config) *ServiceContext {
@@ -37,6 +39,10 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		InteractionRpc:   interactionservice.NewInteractionService(newRpcClient(c.InteractionRpc)),
 		CommunicationRpc: communicationservice.NewCommunicationService(newRpcClient(c.CommunicationRpc)),
 		RateLimit:        newRateLimit(c.RateLimit),
+		// 8 个 worker、最多排队 1000 个任务、每个任务最多 5 秒
+		Background: NewBackgroundTasks(8, 1000, 5*time.Second),
+		// Kafka 没启用时也要有一个实现，否则埋点接口会在 nil 接口上调方法直接 panic（s07）
+		TrackingEventProducer: noopTrackingEventProducer{},
 	}
 
 	// Kafka 热度分重算事件生产者：未启用或未配置时回退到同步 RPC。
@@ -94,8 +100,11 @@ func (s *ServiceContext) TriggerHotScoreRecalc(ctx context.Context, videoID int6
 	}
 }
 
-// Close 优雅关闭 Gateway 侧资源。
+// Close 优雅关闭 Gateway 侧资源。先等后台任务做完，再关 Kafka 生产者。
 func (s *ServiceContext) Close() {
+	if s.Background != nil {
+		s.Background.Close()
+	}
 	if s.hotScoreRecalcProducer != nil {
 		_ = s.hotScoreRecalcProducer.Close()
 	}

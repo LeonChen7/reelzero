@@ -53,14 +53,12 @@ func (l *CommentVideoLogic) CommentVideo(req *types.CommentVideoRequest) (resp *
 	// 评论成功后触发热度分重算（Kafka 事件解耦）。
 	l.svcCtx.TriggerHotScoreRecalc(l.ctx, req.VideoId)
 
-	// 创建评论消息通知（非关键路径，失败仅记日志不影响主响应）。
-	content := commentText
-	if len(content) > 50 {
-		content = content[:50] + "..."
-	}
-	if err := communication.CreateMessageForInteraction(l.ctx, l.svcCtx, userID, req.VideoId, "COMMENT", "收到评论", "有人评论了你的视频："+content); err != nil {
-		l.Errorf("CommentVideo.CreateMessageForInteraction failed: %v", err)
-	}
+	// 评论通知交给后台任务（s07）。内容按字符截断，去重键用评论 ID：同一个人的每条评论各发一条通知
+	communication.NotifyInteraction(l.ctx, l.svcCtx, communication.Notice{
+		SenderID: userID, VideoID: req.VideoId, Type: "COMMENT",
+		Title: "收到评论", Content: "有人评论了你的视频：" + communication.Excerpt(commentText, 50),
+		EventID: communication.CommentEventID(rpcResp.CommentId),
+	})
 
 	return &types.CommentVideoResponse{
 		Base:      types.BaseResponse{StatusCode: 0, StatusMsg: "评论发布成功"},
