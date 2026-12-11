@@ -9,3 +9,11 @@ datasources:
     isDefault: true
     jsonData:
       maxLines: 1000
+  # 指标数据源。uid 固定，reelzero-red.json 里按 uid 引用
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    jsonData:
+      timeInterval: 5s

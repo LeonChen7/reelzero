@@ -79,11 +79,7 @@ func (c *HotScoreCleaner) Start(ctx context.Context) {
 	if c.cleanupLock != nil {
 		cleanupOpts = append(cleanupOpts, periodic.WithLocker(c.cleanupLock))
 	}
-	c.cleanupRunner = periodic.Start(ctx, "HotScoreCleaner.cleanup", c.interval, func(ctx context.Context) {
-		if err := c.cleanupOnce(ctx); err != nil {
-			appLogger.Errorf("HotScoreCleaner cleanup failed: %v", err)
-		}
-	}, cleanupOpts...)
+	c.cleanupRunner = periodic.Start(ctx, "HotScoreCleaner.cleanup", c.interval, c.cleanupOnce, cleanupOpts...)
 	if c.refresher != nil && c.refreshInterval > 0 {
 		var refreshOpts []periodic.Option
 		if c.refreshLock != nil {
@@ -98,14 +94,14 @@ func (c *HotScoreCleaner) Stop() {
 	periodic.StopAll(periodic.DefaultStopGrace, c.cleanupRunner, c.refreshRunner)
 }
 
-// refreshOnce 重算一次热度分，失败只记日志，下个周期再试。
-func (c *HotScoreCleaner) refreshOnce(ctx context.Context) {
+// refreshOnce 重算一次热度分。失败由 periodic 记日志、计数，下个周期再试。
+func (c *HotScoreCleaner) refreshOnce(ctx context.Context) error {
 	n, err := c.refresher.RefreshHotScores(ctx, c.keepTopN)
 	if err != nil {
-		appLogger.Errorf("HotScoreCleaner refresh failed: %v", err)
-		return
+		return err
 	}
 	appLogger.Infof("HotScoreCleaner refreshed %d hot scores", n)
+	return nil
 }
 
 // cleanupOnce 执行一次清理：删除过期成员 + 裁剪规模。

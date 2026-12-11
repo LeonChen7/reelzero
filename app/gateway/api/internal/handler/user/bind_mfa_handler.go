@@ -10,6 +10,7 @@ import (
 	"go_zero-tiktok/app/gateway/api/internal/logic/user"
 	"go_zero-tiktok/app/gateway/api/internal/svc"
 	"go_zero-tiktok/app/gateway/api/internal/types"
+	"go_zero-tiktok/pkg/xerr"
 )
 
 func BindMfaHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
@@ -19,7 +20,7 @@ func BindMfaHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 		var req types.BindMfaRequest
 		if err := httpx.Parse(r, &req); err != nil {
-			httpx.ErrorCtx(r.Context(), w, err)
+			httpx.ErrorCtx(r.Context(), w, xerr.NewInvalidParam(err.Error()))
 			return
 		}
 

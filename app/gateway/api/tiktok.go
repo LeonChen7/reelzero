@@ -4,11 +4,13 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 
 	"go_zero-tiktok/app/gateway/api/internal/config"
 	"go_zero-tiktok/app/gateway/api/internal/handler"
+	"go_zero-tiktok/app/gateway/api/internal/middleware/accesslog"
 	token "go_zero-tiktok/app/gateway/api/internal/middleware/token"
 	"go_zero-tiktok/app/gateway/api/internal/svc"
 	jwtpkg "go_zero-tiktok/pkg/jwt"
@@ -37,7 +39,10 @@ func main() {
 
 	jwtpkg.SetSecureCookies(c.Auth.SecureCookie) // 上了 HTTPS 就在 yaml 里打开
 
+	// 访问日志放在最外层，鉴权拒绝的 401、限流拒绝的 429 也能记到。
+	// 配置里关掉了 go-zero 自带的 LogHandler（它对 5xx 会把 Cookie 和请求体一起写进日志）。
 	server := rest.MustNewServer(c.RestConf,
+		func(s *rest.Server) { s.Use(accesslog.Middleware) },
 		token.WithAuth(c.Auth.AccessSecret, c.Auth.PublicPaths))
 	appLogger.RegisterLogxBridge()
 	defer server.Stop()
@@ -45,8 +50,10 @@ func main() {
 	ctx := svc.NewServiceContext(c)
 	defer ctx.Close()
 	handler.RegisterHandlers(server, ctx)
-	httpx.SetErrorHandler(func(err error) (int, interface{}) {
-		return 200, xerr.HandleError(err)
+	// 按错误类型给 HTTP 状态码（业务码照旧在 body 里）：
+	// 参数错误 400、未登录 401、限流 429、系统错误 500、下游不可用 502、超时 504
+	httpx.SetErrorHandlerCtx(func(ctx context.Context, err error) (int, any) {
+		return xerr.Respond(ctx, err)
 	})
 
 	fmt.Printf("Starting server at %s:%d...\n", c.Host, c.Port)

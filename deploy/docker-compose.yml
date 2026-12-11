@@ -142,13 +142,30 @@ services:
       - run
       - --server.http.listen-addr=0.0.0.0:12345
       - /etc/alloy/config.alloy
-    ports:
-      - "4317:4317"   # OTLP trace(可去掉)
+    # 不发布 4317：jaeger 已经占了这个宿主机端口，链路由 jaeger 接收，alloy 里的 OTLP 接收器没有开。
     volumes:
       - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - ../logs:/var/log/apps:ro   # 本机二进制日志(项目根 logs/)
     depends_on:
       - loki
+    restart: unless-stopped
+
+  # 指标：按 5 秒一次抓取宿主机上 5 个服务的 /metrics，保留 3 天。
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    profiles: ["monitoring"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=3d
+    ports:
+      - "9090:9090"
+    # 服务是在宿主机上跑的二进制（run-local），容器里用 host.docker.internal 访问宿主机；
+    # Docker Desktop 自带这个名字，Linux 上要靠下面这行
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
     restart: unless-stopped
 
   grafana:
@@ -164,6 +181,7 @@ services:
       - grafana-data:/var/lib/grafana
     depends_on:
       - loki
+      - prometheus
     restart: unless-stopped
 
 volumes:
@@ -174,3 +192,4 @@ volumes:
   minio-data:
   loki-data:
   grafana-data:
+  prometheus-data:

@@ -10,13 +10,14 @@ import (
 	"go_zero-tiktok/app/gateway/api/internal/logic/interaction"
 	"go_zero-tiktok/app/gateway/api/internal/svc"
 	"go_zero-tiktok/app/gateway/api/internal/types"
+	"go_zero-tiktok/pkg/xerr"
 )
 
 func DeleteCommentHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.DeleteCommentRequest
 		if err := httpx.Parse(r, &req); err != nil {
-			httpx.ErrorCtx(r.Context(), w, err)
+			httpx.ErrorCtx(r.Context(), w, xerr.NewInvalidParam(err.Error()))
 			return
 		}
 

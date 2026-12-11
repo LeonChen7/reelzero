@@ -1,0 +1,62 @@
+# 告警规则。没接 Alertmanager，触发的告警在 Prometheus 页面的 Alerts 里看（localhost:9090/alerts）。
+groups:
+  - name: reelzero
+    rules:
+      # 进程挂了，或者 /metrics 端口不通
+      - alert: ServiceDown
+        expr: up{job="reelzero"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }} 的 /metrics 抓不到了"
+
+      # 网关 5xx 占比超过 5%。499（客户端自己断开）不算
+      - alert: GatewayHighErrorRate
+        expr: |
+          sum(rate(http_server_requests_code_total{service="gateway", code=~"5.."}[2m]))
+            / sum(rate(http_server_requests_code_total{service="gateway"}[2m]))
+            > 0.05
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "网关 5xx 占比 {{ $value | humanizePercentage }}"
+
+      # 网关 P95 延迟超过 500ms。注意 go-zero 的 HTTP 直方图最大桶是 1000ms，算出来的分位数不会超过 1000
+      - alert: GatewaySlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_server_requests_duration_ms_bucket{service="gateway"}[5m])))
+            > 500
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "网关 P95 延迟 {{ $value }}ms"
+
+      # RPC 服务端的系统错误：Unknown(2)、DeadlineExceeded(4)、ResourceExhausted(8)、Internal(13)、Unavailable(14)。
+      # code 标签是 gRPC 状态码的数字；大于 16 的是业务码（参数错误、未登录），不算故障
+      - alert: RpcErrors
+        expr: |
+          sum by (service, method) (rate(rpc_server_requests_code_total{code=~"2|4|8|13|14"}[5m])) > 0.1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }} {{ $labels.method }} 每秒 {{ $value }} 个系统错误"
+
+      # 后台任务超过 3 个周期没有成功过一次。
+      # 多副本时只有拿到锁的那个副本在跑，别的副本的 last_success 一直是旧的，所以要先在副本之间取 max
+      - alert: WorkerStale
+        expr: |
+          time() - max by (name) (reelzero_worker_last_success_seconds)
+            > 3 * max by (name) (reelzero_worker_interval_seconds)
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "后台任务 {{ $labels.name }} 已经 {{ $value | humanizeDuration }} 没有成功过"
+
+      # 后台任务在出错或 panic（panic 被 periodic recover 住了，不会让进程挂掉，只能靠指标发现）
+      - alert: WorkerFailing
+        expr: |
+          sum by (name) (increase(reelzero_worker_runs_total{outcome=~"error|panic|lock_error"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "后台任务 {{ $labels.name }} 最近 15 分钟失败了 {{ $value }} 次"

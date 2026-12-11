@@ -2,6 +2,11 @@ Name: tiktok-api
 Host: 0.0.0.0
 Port: 8888
 
+# 关掉 go-zero 自带的访问日志：它会把 5xx 请求的请求头（Cookie）和请求体（登录密码）
+# 整个写进错误日志。换成 middleware/accesslog，只记方法、路径、状态码、耗时。
+Middlewares:
+  Log: false
+
 Auth:
   AccessSecret: "${ACCESS_SECRET}"
   AccessExpire: 3600

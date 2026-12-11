@@ -73,11 +73,10 @@ func (s *LikeCountSyncer) Start(ctx context.Context) {
 	if s.locker != nil {
 		opts = append(opts, periodic.WithLocker(s.locker))
 	}
-	s.runner = periodic.Start(ctx, "LikeCountSyncer", s.interval, func(ctx context.Context) {
-		if err := s.syncOnce(ctx); err != nil {
-			appLogger.Errorf("LikeCountSyncer sync failed: %v", err)
-		}
+	s.runner = periodic.Start(ctx, "LikeCountSyncer", s.interval, func(ctx context.Context) error {
+		err := s.syncOnce(ctx) // 出错由 periodic 记日志、计入 reelzero_worker_runs_total
 		syncerLastRun.Set(float64(time.Now().Unix()))
+		return err
 	}, opts...)
 }
 

@@ -7,6 +7,7 @@ import (
 	"go_zero-tiktok/app/user/rpc/internal/config"
 	"go_zero-tiktok/app/user/rpc/internal/server"
 	"go_zero-tiktok/app/user/rpc/internal/svc"
+	"go_zero-tiktok/app/user/rpc/secretmethods"
 	"go_zero-tiktok/app/user/rpc/user_pb"
 	appLogger "go_zero-tiktok/pkg/logger"
 	"go_zero-tiktok/pkg/xerr"
@@ -33,6 +34,10 @@ func main() {
 	appLogger.RegisterOTelTraceExtractor()
 	defer appLogger.Close()
 	ctx := svc.NewServiceContext(c)
+
+	// go-zero 默认把每个 RPC 请求的内容记进日志，登录、注册的密码，刷新令牌、MFA 密钥都在里面
+	c.RpcServerConf.Middlewares.StatConf.IgnoreContentMethods = append(
+		c.RpcServerConf.Middlewares.StatConf.IgnoreContentMethods, secretmethods.Methods...)
 
 	s := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {
 		user_pb.RegisterUserServiceServer(grpcServer, server.NewUserServiceServer(ctx))

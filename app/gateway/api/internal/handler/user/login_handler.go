@@ -11,6 +11,7 @@ import (
 	"go_zero-tiktok/app/gateway/api/internal/svc"
 	"go_zero-tiktok/app/gateway/api/internal/types"
 	jwtpkg "go_zero-tiktok/pkg/jwt"
+	"go_zero-tiktok/pkg/xerr"
 )
 
 func LoginHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
@@ -20,7 +21,7 @@ func LoginHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 		var req types.LoginRequest
 		if err := httpx.Parse(r, &req); err != nil {
-			httpx.ErrorCtx(r.Context(), w, err)
+			httpx.ErrorCtx(r.Context(), w, xerr.NewInvalidParam(err.Error()))
 			return
 		}
 

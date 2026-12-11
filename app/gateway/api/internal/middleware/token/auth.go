@@ -38,7 +38,7 @@ func UnauthorizedCallback(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.ErrorCtx(r.Context(), w, err)
 		return
 	}
-	httpx.WriteJsonCtx(r.Context(), w, http.StatusOK, codeErr.HandleResponse())
+	httpx.WriteJsonCtx(r.Context(), w, xerr.HTTPStatus(codeErr.Code), codeErr.HandleResponse())
 }
 
 func AuthMiddleware(secret string, whitelist *Whitelist) rest.Middleware {

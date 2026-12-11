@@ -97,11 +97,7 @@ func (a *QoSAggregator) Start(ctx context.Context) {
 	if a.locker != nil {
 		opts = append(opts, periodic.WithLocker(a.locker))
 	}
-	a.runner = periodic.Start(ctx, "QoSAggregator", a.interval, func(ctx context.Context) {
-		if err := a.aggregateOnce(ctx); err != nil {
-			appLogger.Errorf("QoSAggregator aggregation failed: %v", err)
-		}
-	}, opts...)
+	a.runner = periodic.Start(ctx, "QoSAggregator", a.interval, a.aggregateOnce, opts...)
 }
 
 // Stop 停止，并等正在进行的这一轮结束（宽限期见 periodic.DefaultStopGrace）。

@@ -9,6 +9,7 @@ import (
 	"go_zero-tiktok/app/gateway/api/internal/middleware"
 	"go_zero-tiktok/app/gateway/api/internal/xray"
 	interactionservice "go_zero-tiktok/app/interaction/rpc/interactionservice"
+	"go_zero-tiktok/app/user/rpc/secretmethods"
 	"go_zero-tiktok/app/user/rpc/userservice"
 	"go_zero-tiktok/app/video/rpc/videoservice"
 
@@ -36,6 +37,10 @@ type ServiceContext struct {
 }
 
 func NewServiceContext(c config.Config) *ServiceContext {
+	// 客户端这边也一样：调用失败或变慢时，go-zero 会把请求（慢调用连响应一起）写进日志
+	for _, m := range secretmethods.Methods {
+		zrpc.DontLogClientContentForMethod(m)
+	}
 	ctx := &ServiceContext{
 		Config:           c,
 		UserRpc:          userservice.NewUserService(newRpcClient(c.UserRpc)),

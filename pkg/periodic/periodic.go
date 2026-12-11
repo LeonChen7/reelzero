@@ -14,7 +14,36 @@ import (
 	"time"
 
 	appLogger "go_zero-tiktok/pkg/logger"
+
+	"github.com/zeromicro/go-zero/core/metric"
 )
+
+// 每个定时任务的指标：“这个任务还在不在正常跑”只看日志是看不出来的，要有指标才能画图、才能告警。
+var (
+	runsTotal = metric.NewCounterVec(&metric.CounterVecOpts{
+		Namespace: "reelzero", Subsystem: "worker", Name: "runs_total",
+		Help:   "Periodic job rounds by outcome: ok, error, panic, canceled, skipped (another replica holds the lock), lock_error.",
+		Labels: []string{"name", "outcome"},
+	})
+	lastSuccess = metric.NewGaugeVec(&metric.GaugeVecOpts{
+		Namespace: "reelzero", Subsystem: "worker", Name: "last_success_seconds",
+		Help:   "Unix time of the job's most recent successful round on this replica.",
+		Labels: []string{"name"},
+	})
+	intervalSeconds = metric.NewGaugeVec(&metric.GaugeVecOpts{
+		Namespace: "reelzero", Subsystem: "worker", Name: "interval_seconds",
+		Help:   "How often the job is scheduled to run.",
+		Labels: []string{"name"},
+	})
+)
+
+// observe 记录一轮的结果。测试里替换它来断言结果。
+var observe = func(name, outcome string) {
+	runsTotal.Inc(name, outcome)
+	if outcome == "ok" {
+		lastSuccess.Set(float64(time.Now().Unix()), name)
+	}
+}
 
 // DefaultStopGrace 各个 worker 的 Stop 用的宽限期：等 1 秒，再取消，最多再等 1 秒。
 //
@@ -34,7 +63,7 @@ type Locker interface {
 type Runner struct {
 	name     string
 	interval time.Duration
-	fn       func(ctx context.Context)
+	fn       func(ctx context.Context) error
 	runNow   bool
 	locker   Locker
 
@@ -59,7 +88,8 @@ func WithLocker(l Locker) Option {
 }
 
 // Start 启动定时任务，立即返回。ctx 取消或调用 Stop 时退出。
-func Start(parent context.Context, name string, interval time.Duration, fn func(ctx context.Context), opts ...Option) *Runner {
+// fn 返回的错误由 Runner 记日志、计入指标。
+func Start(parent context.Context, name string, interval time.Duration, fn func(ctx context.Context) error, opts ...Option) *Runner {
 	ctx, cancel := context.WithCancel(parent)
 	r := &Runner{
 		name:     name,
@@ -72,6 +102,7 @@ func Start(parent context.Context, name string, interval time.Duration, fn func(
 	for _, opt := range opts {
 		opt(r)
 	}
+	intervalSeconds.Set(interval.Seconds(), name)
 	go r.loop(ctx)
 	return r
 }
@@ -118,6 +149,7 @@ func (r *Runner) stopping(ctx context.Context) bool {
 func (r *Runner) runOnce(ctx context.Context) {
 	defer func() {
 		if p := recover(); p != nil {
+			observe(r.name, "panic")
 			appLogger.Errorf("%s panicked: %v\n%s", r.name, p, debug.Stack())
 		}
 	}()
@@ -125,10 +157,12 @@ func (r *Runner) runOnce(ctx context.Context) {
 	if r.locker != nil {
 		ok, err := r.locker.AcquireCtx(ctx)
 		if err != nil {
+			observe(r.name, "lock_error")
 			appLogger.Errorf("%s acquire lock failed: %v", r.name, err)
 			return
 		}
 		if !ok {
+			observe(r.name, "skipped")
 			appLogger.Debugf("%s skipped: another replica holds the lock", r.name)
 			return
 		}
@@ -141,7 +175,18 @@ func (r *Runner) runOnce(ctx context.Context) {
 			}
 		}()
 	}
-	r.fn(ctx)
+	err := r.fn(ctx)
+	switch {
+	case err == nil:
+		observe(r.name, "ok")
+	case ctx.Err() != nil:
+		// Stop 超过宽限期取消了这一轮：是关停，不是故障
+		observe(r.name, "canceled")
+		appLogger.Infof("%s canceled: %v", r.name, err)
+	default:
+		observe(r.name, "error")
+		appLogger.Errorf("%s failed: %v", r.name, err)
+	}
 }
 
 // Stop 停止定时任务，等正在执行的那一轮结束再返回。

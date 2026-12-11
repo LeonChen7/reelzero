@@ -1,6 +1,7 @@
 package xerr
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -100,50 +101,17 @@ func (e *CodeError) ToResponse() *ApiResponse {
 	}
 }
 
+// HandleResponse 返回给客户端的响应体。系统错误不把内部的 Msg 透出去。
+// 错误日志在 Respond 里用 logx 记（带 trace_id、进日志文件）。
 func (e *CodeError) HandleResponse() *ApiResponse {
-	switch e.Code {
-	case ServerBusy:
-		if e.err != nil {
-			fmt.Printf("[ServerBusy] code=%d, msg=%s, err=%+v\n", e.Code, e.Msg, e.err)
-		}
-		return &ApiResponse{
-			Code: e.Code,
-			Msg:  "系统繁忙",
-		}
-	case InvalidParam:
-		return &ApiResponse{
-			Code: e.Code,
-			Msg:  e.Msg,
-		}
-	case Unauthorized:
-		return &ApiResponse{
-			Code: e.Code,
-			Msg:  e.Msg,
-		}
-	default:
-		if e.err != nil {
-			fmt.Printf("[InternalError] code=%d, msg=%s, err=%+v\n", e.Code, e.Msg, e.err)
-		}
-		return &ApiResponse{
-			Code: e.Code,
-			Msg:  e.Msg,
-		}
+	if e.Code == ServerBusy {
+		return &ApiResponse{Code: e.Code, Msg: "系统繁忙"}
 	}
+	return &ApiResponse{Code: e.Code, Msg: e.Msg}
 }
 
+// HandleError 只要响应体、不要状态码时用。网关的错误出口用 Respond。
 func HandleError(err error) *ApiResponse {
-	var codeErr *CodeError
-	if errors.As(err, &codeErr) {
-		return codeErr.HandleResponse()
-	}
-	// logic 里直接把 RPC 错误原样 return 的情况
-	if rpcErr, ok := FromRPCError(err); ok {
-		return rpcErr.HandleResponse()
-	}
-
-	fmt.Printf("[UnknownError] err=%+v\n", err)
-	return &ApiResponse{
-		Code: ServerBusy,
-		Msg:  "系统繁忙",
-	}
+	_, resp := Respond(context.Background(), err)
+	return resp
 }

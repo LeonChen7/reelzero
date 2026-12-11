@@ -37,7 +37,7 @@ func TestRedisLockOneReplicaAtATime(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		l := redis.NewRedisLock(rdb, "lock:test")
 		l.SetExpire(10)
-		runners = append(runners, Start(context.Background(), "replica", 5*time.Millisecond, job, WithLocker(l)))
+		runners = append(runners, start(context.Background(), "replica", 5*time.Millisecond, job, WithLocker(l)))
 	}
 	time.Sleep(200 * time.Millisecond)
 	for _, r := range runners {

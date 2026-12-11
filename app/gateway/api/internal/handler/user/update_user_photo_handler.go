@@ -35,7 +35,7 @@ func UpdateUserPhotoHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 
 		var req types.UpdateUserPhotoRequest
 		if err := httpx.Parse(r, &req); err != nil {
-			httpx.ErrorCtx(r.Context(), w, err)
+			httpx.ErrorCtx(r.Context(), w, xerr.NewInvalidParam(err.Error()))
 			return
 		}
 
