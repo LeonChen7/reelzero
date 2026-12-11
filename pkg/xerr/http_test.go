@@ -35,6 +35,13 @@ func TestRespondStatusCodes(t *testing.T) {
 		{"网关自己的超时", pkgerrors.Wrap(context.DeadlineExceeded, "call user.rpc"), 504, ServerBusy},
 		{"客户端断开", status.Error(codes.Canceled, "context canceled"), StatusClientClosedRequest, ServerBusy},
 		{"未知错误", fmt.Errorf("nil pointer"), 500, ServerBusy},
+		// logic 里的真实写法：RPC 错误先经过 HandleDaoError 包成 ServerBusy 再返回
+		{"logic 包过的下游不可用", HandleDaoError(status.Error(codes.Unavailable, "no healthy upstream"), "Feed.GetFeedVideo"), 502, ServerBusy},
+		{"logic 包过的熔断", HandleDaoError(breaker.ErrServiceUnavailable, "Feed.GetFeedVideo"), 502, ServerBusy},
+		{"logic 包过的下游超时", HandleDaoError(status.Error(codes.DeadlineExceeded, "context deadline exceeded"), "Feed.GetFeedVideo"), 504, ServerBusy},
+		{"logic 包过的客户端断开", HandleDaoError(context.Canceled, "Feed.GetFeedVideo"), StatusClientClosedRequest, ServerBusy},
+		{"logic 包过的下游内部错误", HandleDaoError(overTheWire(NewServerBusy()), "Feed.GetFeedVideo"), 500, ServerBusy},
+		{"logic 包过的业务错误照旧", HandleDaoError(overTheWire(NewInvalidParam("重复点赞")), "Like"), 400, InvalidParam},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

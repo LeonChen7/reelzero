@@ -44,6 +44,11 @@ func Respond(ctx context.Context, err error) (int, *ApiResponse) {
 	}
 	if codeErr != nil {
 		code := HTTPStatus(codeErr.Code)
+		// logic 层几乎都用 HandleDaoError 把 RPC 错误包成 ServerBusy 再返回：
+		// 按里面包着的原因细分，否则下游挂了、超时、客户端断开全都是 500
+		if codeErr.Code == ServerBusy && codeErr.err != nil {
+			code = systemStatus(codeErr.err)
+		}
 		if code >= http.StatusInternalServerError {
 			logx.WithContext(ctx).Errorf("request failed: code=%d msg=%s err=%+v", codeErr.Code, codeErr.Msg, err)
 		}
