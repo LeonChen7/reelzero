@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/zeromicro/go-zero/core/stores/redis"
@@ -14,11 +17,13 @@ import (
 type fakeSource struct {
 	likers map[int64][]int64 // video_id → user_ids
 	liked  map[int64][]int64 // user_id → video_ids，新的在前
-	calls  int
+	calls  int64
+	delay  time.Duration // 模拟 MySQL 查询耗时
 }
 
 func (f *fakeSource) GetLikeUserIDsByVideoID(_ context.Context, videoID int64) ([]int64, error) {
-	f.calls++
+	atomic.AddInt64(&f.calls, 1)
+	time.Sleep(f.delay)
 	return f.likers[videoID], nil
 }
 func (f *fakeSource) GetFavoriteUserIDsByVideoID(context.Context, int64) ([]int64, error) {
@@ -164,4 +169,84 @@ func sorted(xs []int64) []int64 {
 		}
 	}
 	return out
+}
+
+// 一个热门视频的点赞集合刚过期，100 个请求同时问“我点没点赞”：
+// 同一时刻只能有一次重建（一次 MySQL 全量查询），其余的等它完成。
+func TestConcurrentRebuildHitsMySQLOnce(t *testing.T) {
+	likers := make([]int64, 5000)
+	for i := range likers {
+		likers[i] = int64(i + 1)
+	}
+	src := &fakeSource{likers: map[int64][]int64{100: likers}, delay: 30 * time.Millisecond}
+	c, _ := newCache(t, src)
+	ctx := context.Background()
+
+	var wg sync.WaitGroup
+	var wrong int32
+	for u := int64(1); u <= 100; u++ {
+		wg.Add(1)
+		go func(u int64) {
+			defer wg.Done()
+			ok, err := c.IsLiked(ctx, u, 100)
+			if err != nil || !ok {
+				atomic.AddInt32(&wrong, 1)
+			}
+		}(u)
+	}
+	wg.Wait()
+	if wrong != 0 {
+		t.Fatalf("%d callers got a wrong answer", wrong)
+	}
+	if n := atomic.LoadInt64(&src.calls); n != 1 {
+		t.Fatalf("MySQL was queried %d times for one cold key", n)
+	}
+}
+
+// 第一个触发重建的请求被客户端取消了，等在后面的请求不能跟着失败。
+func TestRebuildSurvivesFirstCallerCancel(t *testing.T) {
+	src := &fakeSource{likers: map[int64][]int64{100: {7}}, delay: 30 * time.Millisecond}
+	c, _ := newCache(t, src)
+	first, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := c.IsLiked(first, 7, 100); done <- err }()
+	time.Sleep(5 * time.Millisecond)
+	cancel()
+	ok, err := c.IsLiked(context.Background(), 7, 100)
+	if err != nil || !ok {
+		t.Fatalf("second caller: ok=%v err=%v", ok, err)
+	}
+	<-done
+}
+
+// 批量查询和逐个查询结果一致，包括集合不在 Redis 里、需要重建的视频。
+func TestIsMembersMatchesIsMember(t *testing.T) {
+	src := &fakeSource{likers: map[int64][]int64{300: {7, 8}}}
+	c, _ := newCache(t, src)
+	ctx := context.Background()
+	for _, vid := range []int64{100, 200} {
+		if _, err := c.LikeVideo(ctx, 7, vid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.LikeVideo(ctx, 9, 200); err != nil { // 200 的集合存在，但不含用户 8
+		t.Fatal(err)
+	}
+	// 100、200 点过；300 的集合不在 Redis（要从“MySQL”重建，里面有 7）；400 谁都没点过
+	got, err := c.AreLiked(ctx, 7, []int64{100, 200, 300, 400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int64]bool{100: true, 200: true, 300: true, 400: false}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("AreLiked = %v, want %v", got, want)
+	}
+	for vid, w := range want {
+		if one, _ := c.IsLiked(ctx, 7, vid); one != w {
+			t.Fatalf("IsLiked(%d) = %v, AreLiked said %v", vid, one, w)
+		}
+	}
+	if got, _ := c.AreLiked(ctx, 8, []int64{200}); got[200] {
+		t.Fatal("user 8 never liked video 200")
+	}
 }

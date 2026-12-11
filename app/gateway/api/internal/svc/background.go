@@ -5,6 +5,8 @@ import (
 	"sync"
 	"time"
 
+	"go_zero-tiktok/app/gateway/api/internal/xray"
+
 	"github.com/zeromicro/go-zero/core/logx"
 )
 
@@ -55,6 +57,8 @@ func (b *BackgroundTasks) Submit(ctx context.Context, name string, fn func(ctx c
 	case b.queue <- backgroundTask{ctx: context.WithoutCancel(ctx), name: name, fn: fn}:
 		return true
 	default:
+		// 只记日志的话，压测时丢了成千上万条通知也只是日志里多几行
+		xray.BackgroundDropped.Inc(name)
 		logx.WithContext(ctx).Errorf("background queue full, dropped task %q", name)
 		return false
 	}

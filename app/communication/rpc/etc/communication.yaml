@@ -25,3 +25,12 @@ Prometheus:
   Host: 0.0.0.0
   Port: 9104
   Path: /metrics
+
+# pprof（/debug/pprof/）。只监听本机：pprof 能触发 30 秒的 CPU 采样、能看到堆里的数据，
+# 不能对外暴露。五个服务各用一个端口：网关 6060，user 6061，video 6062，interaction 6063，communication 6064
+DevServer:
+  Enabled: true
+  Host: 127.0.0.1
+  Port: 6064
+  EnableMetrics: false
+  EnablePprof: true

@@ -6,6 +6,7 @@ import (
 
 	"go_zero-tiktok/app/gateway/api/internal/svc"
 	"go_zero-tiktok/app/gateway/api/internal/types"
+	"go_zero-tiktok/app/gateway/api/internal/xray"
 	interactionpb "go_zero-tiktok/app/interaction/rpc/interaction_pb"
 	userpb "go_zero-tiktok/app/user/rpc/user_pb"
 	videopb "go_zero-tiktok/app/video/rpc/video_pb"
@@ -13,6 +14,8 @@ import (
 	"go_zero-tiktok/pkg/xerr"
 
 	logger "go_zero-tiktok/pkg/logger"
+
+	"github.com/zeromicro/go-zero/core/mr"
 )
 
 type GetFeedVideoLogic struct {
@@ -49,11 +52,16 @@ func (l *GetFeedVideoLogic) GetFeedVideo(req *types.FeedVideoRequest) (resp *typ
 		return nil, xerr.HandleDaoError(err, "GetFeedVideo.GetFeedVideo")
 	}
 
-	// 批量查询互动计数与 viewer 状态（失败降级，不影响 Feed 主链路）。
-	interactionStats := l.batchGetInteractionStats(viewerID, rpcResp.Videos)
-
-	// 批量查询作者信息（失败降级，不影响 Feed 主链路）。
-	authors := l.batchGetAuthors(rpcResp.Videos)
+	// 互动计数和作者信息互不依赖，并行查：Feed 的耗时是 video + 两者中较慢的那个，而不是三段相加。
+	// 两个都是失败降级：查不到就用空值，Feed 照常返回。
+	var (
+		interactionStats map[int64]*interactionpb.VideoInteractionStat
+		authors          map[int64]types.UserBaseinfo
+	)
+	mr.FinishVoid(
+		func() { interactionStats = l.batchGetInteractionStats(viewerID, rpcResp.Videos) },
+		func() { authors = l.batchGetAuthors(rpcResp.Videos) },
+	)
 
 	items := make([]types.Item, 0, len(rpcResp.Videos))
 	for _, v := range rpcResp.Videos {
@@ -91,6 +99,9 @@ func (l *GetFeedVideoLogic) GetFeedVideo(req *types.FeedVideoRequest) (resp *typ
 	}, nil
 }
 
+// enrichTimeout 补充信息（互动计数、作者）最多等多久，超时就降级。
+const enrichTimeout = 500 * time.Millisecond
+
 // normalizeFeedParams 将网关请求归一化为 scene/limit，cursor 由 video.rpc 内部处理。
 func normalizeFeedParams(req *types.FeedVideoRequest) (scene string, limit int32) {
 	scene = req.Scene
@@ -127,13 +138,17 @@ func (l *GetFeedVideoLogic) batchGetAuthors(videos []*videopb.VideoInfo) map[int
 		return result
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	// 从请求的 ctx 派生：保留 trace（这次调用挂在 Feed 请求的链路下面），客户端断开时一起取消。
+	ctx, cancel := context.WithTimeout(l.ctx, enrichTimeout)
 	defer cancel()
 
 	rpcResp, err := l.svcCtx.UserRpc.BatchGetUserInfo(ctx, &userpb.BatchGetUserInfoRequest{
 		UserIds: authorIDs,
 	})
 	if err != nil {
+		// 降级在响应里看不出来（状态码 200、code 0，只是作者名是空的），压测和监控都会以为一切正常，
+		// 所以要单独计数
+		xray.FeedDegraded.Inc("user")
 		l.Errorf("batch get authors failed: %v", err)
 		return result
 	}
@@ -168,7 +183,8 @@ func (l *GetFeedVideoLogic) batchGetInteractionStats(viewerID int64, videos []*v
 		videoIDs = append(videoIDs, v.VideoId)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	// 从请求的 ctx 派生：保留 trace（这次调用挂在 Feed 请求的链路下面），客户端断开时一起取消。
+	ctx, cancel := context.WithTimeout(l.ctx, enrichTimeout)
 	defer cancel()
 
 	rpcResp, err := l.svcCtx.InteractionRpc.BatchGetVideoInteractionStats(ctx, &interactionpb.BatchGetVideoInteractionStatsRequest{
@@ -176,6 +192,7 @@ func (l *GetFeedVideoLogic) batchGetInteractionStats(viewerID int64, videos []*v
 		UserId:   viewerID,
 	})
 	if err != nil {
+		xray.FeedDegraded.Inc("interaction")
 		l.Errorf("batch get interaction stats failed: %v", err)
 		return result
 	}

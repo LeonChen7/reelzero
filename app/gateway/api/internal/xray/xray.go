@@ -36,6 +36,19 @@ var (
 		Help: "RPC calls seen by the circuit breaker, by outcome (ok, failure, rejected).", Labels: []string{"method", "outcome"},
 	})
 
+	// FeedDegraded counts feed pages served without author info or interaction stats
+	// because that dependency failed or timed out. The response is still 200.
+	FeedDegraded = metric.NewCounterVec(&metric.CounterVecOpts{
+		Namespace: namespace, Subsystem: "gateway", Name: "feed_degraded_total",
+		Help: "Feed pages served with a dependency missing, by dependency (user, interaction).", Labels: []string{"dep"},
+	})
+
+	// BackgroundDropped counts after-the-response tasks dropped because the queue was full.
+	BackgroundDropped = metric.NewCounterVec(&metric.CounterVecOpts{
+		Namespace: namespace, Subsystem: "gateway", Name: "background_dropped_total",
+		Help: "Background tasks dropped because the queue was full, by task name.", Labels: []string{"name"},
+	})
+
 	// FanoutInboxes counts follower inboxes written by feed fan-out.
 	FanoutInboxes = metric.NewCounterVec(&metric.CounterVecOpts{
 		Namespace: namespace, Subsystem: "gateway", Name: "fanout_inboxes_total",

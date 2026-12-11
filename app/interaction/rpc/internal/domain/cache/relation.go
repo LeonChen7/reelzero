@@ -9,6 +9,8 @@ import (
 
 	appLogger "go_zero-tiktok/pkg/logger"
 	"go_zero-tiktok/pkg/xerr"
+
+	"github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 // Source 是 Redis 里的关系数据丢失后，用来重建的事实来源：MySQL。由 dal 的 VideoInteractionRepo 实现。
@@ -237,6 +239,27 @@ func (c *LikeCountCache) loadVideoUsers(ctx context.Context, rel Relation, video
 	if c.src == nil {
 		return nil
 	}
+	return c.once(ctx, fmtKey(rel.usersKeyFmt, videoID), func(ctx context.Context) error {
+		return c.doLoadVideoUsers(ctx, rel, videoID)
+	})
+}
+
+// rebuildTimeout 一次重建最多等多久（从 MySQL 读 + 写回 Redis）。
+const rebuildTimeout = 3 * time.Second
+
+// once 同一个 key 同一时刻只重建一次，其他并发的调用等它完成、共享结果。
+// 重建用的 ctx 不跟着第一个调用者取消：它代表所有在等的请求，第一个请求被客户端取消了，
+// 不应该让其余几百个请求一起失败。超时单独给。
+func (c *LikeCountCache) once(ctx context.Context, key string, fn func(context.Context) error) error {
+	_, err := c.rebuild.Do(key, func() (any, error) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rebuildTimeout)
+		defer cancel()
+		return nil, fn(rctx)
+	})
+	return err
+}
+
+func (c *LikeCountCache) doLoadVideoUsers(ctx context.Context, rel Relation, videoID int64) error {
 	ids, err := rel.videoUsers(c.src, ctx, videoID)
 	if err != nil {
 		return xerr.Wrap(err, fmt.Sprintf("rebuild %s users of video %d", rel.name, videoID))
@@ -258,6 +281,12 @@ func (c *LikeCountCache) loadUserVideos(ctx context.Context, rel Relation, userI
 	if c.src == nil {
 		return nil
 	}
+	return c.once(ctx, fmtKey(rel.userVideosKeyFmt, userID), func(ctx context.Context) error {
+		return c.doLoadUserVideos(ctx, rel, userID)
+	})
+}
+
+func (c *LikeCountCache) doLoadUserVideos(ctx context.Context, rel Relation, userID int64) error {
 	ids, err := rel.userVideos(c.src, ctx, userID, userListCap)
 	if err != nil {
 		return xerr.Wrap(err, fmt.Sprintf("rebuild %s list of user %d", rel.name, userID))
@@ -292,6 +321,43 @@ func (c *LikeCountCache) IsMember(ctx context.Context, rel Relation, userID, vid
 		return false, xerr.Wrap(err, fmt.Sprintf("LikeCountCache.IsMember(%s)", rel.name))
 	}
 	return ok, nil
+}
+
+// IsMembers IsMember 的批量版：一个 pipeline 查完所有视频，只有一次往返。
+// Feed 每一页都要查每个视频“点没点赞”“收没收藏”，逐个查的话一页 20 个视频就是 40 次 Redis 往返。
+// 集合不在 Redis 里的少数视频，再逐个走 IsMember（重建 + 查询）。
+func (c *LikeCountCache) IsMembers(ctx context.Context, rel Relation, userID int64, videoIDs []int64) (map[int64]bool, error) {
+	result := make(map[int64]bool, len(videoIDs))
+	if len(videoIDs) == 0 {
+		return result, nil
+	}
+	member := strconv.FormatInt(userID, 10)
+	cmds := make([]interface{ Result() (any, error) }, len(videoIDs))
+	err := c.rdb.Pipelined(func(p redis.Pipeliner) error {
+		for i, id := range videoIDs {
+			cmds[i] = p.Eval(ctx, isMemberScript, []string{fmtKey(rel.usersKeyFmt, id)}, member)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, xerr.Wrap(err, fmt.Sprintf("LikeCountCache.IsMembers(%s)", rel.name))
+	}
+	for i, id := range videoIDs {
+		ret, err := cmds[i].Result()
+		if err != nil {
+			return nil, xerr.Wrap(err, fmt.Sprintf("LikeCountCache.IsMembers(%s)", rel.name))
+		}
+		if code, _ := ret.(int64); code != retUsersMissing {
+			result[id] = code == 1
+			continue
+		}
+		ok, err := c.IsMember(ctx, rel, userID, id)
+		if err != nil {
+			return nil, err
+		}
+		result[id] = ok
+	}
+	return result, nil
 }
 
 // UserVideoIDs 分页获取用户点赞/收藏的视频 ID（按时间倒序）；列表不在 Redis 里时先从 MySQL 重建最近的 1000 条。

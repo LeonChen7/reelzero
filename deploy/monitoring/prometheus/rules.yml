@@ -60,3 +60,20 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "后台任务 {{ $labels.name }} 最近 15 分钟失败了 {{ $value }} 次"
+
+      # 降级不会让状态码变成 5xx，只能靠这两个计数发现
+      - alert: FeedDegraded
+        expr: |
+          sum(rate(reelzero_gateway_feed_degraded_total[5m]))
+            / sum(rate(http_server_requests_code_total{service="gateway", path="/feed-items"}[5m]))
+            > 0.01
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "超过 1% 的 Feed 页缺少作者或互动数据"
+
+      - alert: BackgroundTasksDropped
+        expr: sum by (name) (increase(reelzero_gateway_background_dropped_total[5m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "后台任务 {{ $labels.name }} 5 分钟内丢了 {{ $value }} 个"

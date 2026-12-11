@@ -294,18 +294,18 @@ func (s *InteractionService) BatchGetVideoInteractionStats(ctx context.Context, 
 		return result, nil
 	}
 
+	// 批量查：Feed 是请求量最大的接口，逐个调 IsLiked、IsFavorited 的话一页 N 个视频是 2N 次 Redis 往返。
+	liked, err := s.likeCache.AreLiked(ctx, userID, videoIDs)
+	if err != nil {
+		appLogger.WithContext(ctx).Warnf("BatchGetVideoInteractionStats AreLiked failed userID=%d: %v", userID, err)
+	}
+	favorited, err := s.likeCache.AreFavorited(ctx, userID, videoIDs)
+	if err != nil {
+		appLogger.WithContext(ctx).Warnf("BatchGetVideoInteractionStats AreFavorited failed userID=%d: %v", userID, err)
+	}
 	for _, id := range videoIDs {
-		liked, err := s.likeCache.IsLiked(ctx, userID, id)
-		if err != nil {
-			appLogger.Warnf("BatchGetVideoInteractionStats IsLiked failed userID=%d videoID=%d: %v", userID, id, err)
-		}
-		result[id].Liked = liked
-
-		favorited, err := s.likeCache.IsFavorited(ctx, userID, id)
-		if err != nil {
-			appLogger.Warnf("BatchGetVideoInteractionStats IsFavorited failed userID=%d videoID=%d: %v", userID, id, err)
-		}
-		result[id].Favorited = favorited
+		result[id].Liked = liked[id]
+		result[id].Favorited = favorited[id]
 	}
 
 	return result, nil

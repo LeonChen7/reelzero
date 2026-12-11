@@ -14,6 +14,11 @@ func (c *LikeCountCache) CancelFavoriteVideo(ctx context.Context, userID, videoI
 	return c.Apply(ctx, Favorite, false, userID, videoID)
 }
 
+// AreFavorited 批量查询用户是否收藏了这些视频（一次往返）。
+func (c *LikeCountCache) AreFavorited(ctx context.Context, userID int64, videoIDs []int64) (map[int64]bool, error) {
+	return c.IsMembers(ctx, Favorite, userID, videoIDs)
+}
+
 // IsFavorited 查询用户是否收藏某视频。
 func (c *LikeCountCache) IsFavorited(ctx context.Context, userID, videoID int64) (bool, error) {
 	return c.IsMember(ctx, Favorite, userID, videoID)
