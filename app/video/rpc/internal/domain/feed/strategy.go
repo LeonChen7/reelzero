@@ -45,6 +45,8 @@ type domainFeedRepo interface {
 	GetUserInbox(ctx context.Context, uid, beforeMs, beforeID int64, limit int) ([]types.FeedIndex, error)
 	// GetHotVideosByCursor 从 hot:videos 取热度索引。
 	GetHotVideosByCursor(ctx context.Context, cursorScore, cursorVideoID int64, limit int) ([]types.FeedIndex, error)
+	// GetHotScores 批量读热门榜里的热度分。热度分只存在 Redis 里，MySQL 的 video_stat 没有这一列。
+	GetHotScores(ctx context.Context, videoIDs []int64) (map[int64]int64, error)
 }
 
 // domainQoSRepo 是各 Strategy 所需的 QoS 指标仓储能力子集。

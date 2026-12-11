@@ -299,6 +299,35 @@ func (r *FeedRepo) SetHotScores(ctx context.Context, scores map[int64]int64) err
 	})
 }
 
+// GetHotScores 批量读这些视频在热门榜 hot:videos 里的热度分（放大 1000 倍的整数），一次往返。
+// 不在榜上的视频不出现在结果里：超过清理窗口没有互动的视频已经被移出榜单，按 0 算。
+func (r *FeedRepo) GetHotScores(ctx context.Context, videoIDs []int64) (map[int64]int64, error) {
+	scores := make(map[int64]int64, len(videoIDs))
+	if len(videoIDs) == 0 {
+		return scores, nil
+	}
+	cmds := make([]interface{ Result() (float64, error) }, len(videoIDs))
+	err := r.rdb.Pipelined(func(pipe redis.Pipeliner) error {
+		for i, id := range videoIDs {
+			cmds[i] = pipe.ZScore(ctx, hotVideosKey, strconv.FormatInt(id, 10))
+		}
+		return nil
+	})
+	// 成员不在榜上时 ZSCORE 返回 nil，pipeline 会把它当成错误（redis.Nil）报上来，这不是故障
+	if err != nil && err != redis.Nil {
+		return nil, err
+	}
+	for i, cmd := range cmds {
+		v, err := cmd.Result()
+		if err == nil {
+			scores[videoIDs[i]] = int64(v)
+		} else if err != redis.Nil {
+			return nil, err
+		}
+	}
+	return scores, nil
+}
+
 // GetHotVideosByCursor 从 hot:videos 取 (热度分, video_id) 严格小于游标的索引，按热度倒序。
 // cursorVideoID 为 0 表示第一页（热度分本身可能是 0，不能用它判断）。
 // 注意 go-zero 的 ZrevrangebyscoreWithScoresAndLimitCtx 参数顺序是 (min, max)。

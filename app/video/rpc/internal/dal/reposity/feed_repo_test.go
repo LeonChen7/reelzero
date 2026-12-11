@@ -258,3 +258,25 @@ func TestSetHotScoresOnlyUpdatesMembers(t *testing.T) {
 		t.Fatalf("hot:videos = %v, video 2 must not be added", members)
 	}
 }
+
+// 推荐打分要的热度分从热门榜批量读：不在榜上的视频不出现在结果里，也不算错误。
+func TestGetHotScores(t *testing.T) {
+	repo, _ := newFeedRepo(t)
+	ctx := context.Background()
+	if err := repo.RefreshHotScore(ctx, 1, 35000, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RefreshHotScore(ctx, 2, 500000, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetHotScores(ctx, []int64{1, 2, 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[int64]int64{1: 35000, 2: 500000}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("GetHotScores = %v, want %v (video 3 is not on the list)", got, want)
+	}
+	if empty, err := repo.GetHotScores(ctx, nil); err != nil || len(empty) != 0 {
+		t.Fatalf("GetHotScores(nil) = %v, %v", empty, err)
+	}
+}

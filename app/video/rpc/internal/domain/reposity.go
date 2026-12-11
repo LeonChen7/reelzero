@@ -113,4 +113,6 @@ type IFeedRepo interface {
 	CleanupExpiredHotVideos(ctx context.Context, cutoffMs int64, keepTopN int) error
 	// SetHotScores 覆盖已在热门榜里的视频的热度分，不新增成员、不动活跃时间（定时重算用）。
 	SetHotScores(ctx context.Context, scores map[int64]int64) error
+	// GetHotScores 批量读热门榜里的热度分；不在榜上的视频不在结果里。
+	GetHotScores(ctx context.Context, videoIDs []int64) (map[int64]int64, error)
 }

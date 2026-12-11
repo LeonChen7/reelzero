@@ -90,6 +90,9 @@ func (m *memFeed) GetUserInbox(_ context.Context, _ int64, ms, id int64, limit i
 func (m *memFeed) GetHotVideosByCursor(context.Context, int64, int64, int) ([]types.FeedIndex, error) {
 	return nil, nil
 }
+func (m *memFeed) GetHotScores(context.Context, []int64) (map[int64]int64, error) {
+	return map[int64]int64{}, nil
+}
 
 func collect(t *testing.T, s Strategy, viewer int64, limit int32) []int64 {
 	t.Helper()

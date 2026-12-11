@@ -2,6 +2,7 @@ package feed
 
 import (
 	"context"
+	"math"
 	"sort"
 	"time"
 
@@ -25,6 +26,8 @@ type RecommendConfig struct {
 	MaxScanPerSource int
 	// 打分权重
 	Weights ScorerWeights
+	// HotScoreMid 热度分换算到 0~10000 时，换算成 5000 的那个热度分（见 hotTerm）
+	HotScoreMid int64
 }
 
 // DefaultRecommendConfig 返回默认推荐配置。
@@ -36,6 +39,8 @@ func DefaultRecommendConfig() RecommendConfig {
 		SeenMaxSize:      5000,
 		MaxScanPerSource: 300,
 		Weights:          DefaultScorerWeights(),
+		// 刚发布、还没有任何互动的视频：BaseScore 100 / (0+2)^1.5 ≈ 35，再乘 1000
+		HotScoreMid: 35000,
 	}
 }
 
@@ -85,6 +90,9 @@ func NewRecommendStrategy(
 	}
 	if config.MaxScanPerSource <= 0 {
 		config.MaxScanPerSource = def.MaxScanPerSource
+	}
+	if config.HotScoreMid <= 0 {
+		config.HotScoreMid = def.HotScoreMid
 	}
 
 	return &RecommendStrategy{
@@ -345,6 +353,16 @@ func (s *RecommendStrategy) score(ctx context.Context, candidates []recommendCan
 		populars = map[int64]types.VideoPopular{}
 	}
 
+	// 批量查热度分：它只在 Redis 的热门榜里，populars 来自 MySQL，里面的 HotScore 永远是 0
+	hotScores := map[int64]int64{}
+	if s.feedRepo != nil {
+		if hs, err := s.feedRepo.GetHotScores(ctx, videoIDs); err != nil {
+			logx.Errorf("recommend score get hot scores failed: %v", err)
+		} else {
+			hotScores = hs
+		}
+	}
+
 	// 批量查 QoS
 	var qosMetrics map[int64]types.VideoQoSMetrics
 	if s.qosRepo != nil {
@@ -362,12 +380,29 @@ func (s *RecommendStrategy) score(ctx context.Context, candidates []recommendCan
 		c.popular = populars[c.video.VideoID]
 		c.popular.VideoID = c.video.VideoID
 		c.popular.VideoQoSMetrics = qosMetrics[c.video.VideoID]
+		c.popular.HotScore = hotScores[c.video.VideoID]
 		// inbox 来源的视频作者视为已关注
 		c.followed = c.source == "inbox"
-		c.score = s.scorer.Score(c.video, c.popular, c.followed, now)
+		// 打分用换算到 0~10000 的热度；返回给前端的 c.popular 保留原始热度分
+		ranked := c.popular
+		ranked.HotScore = hotTerm(c.popular.HotScore, s.config.HotScoreMid)
+		c.score = s.scorer.Score(c.video, ranked, c.followed, now)
 		result = append(result, *c)
 	}
 	return result
+}
+
+// hotTerm 把热度分换算到和时效分同一个 0~10000 区间，加权求和时各项才可比。
+//
+// 热度分是 HN 公式的结果乘 1000，没有上界：刚发布的视频大约 35000，火起来能到几十万。
+// 直接乘权重的话，它会把时效、关注、QoS 三项全部压住。这里用 x / (x + mid)：
+// 热度分等于 mid 时得 5000，越热越接近 10000，单调、有上界；不在热门榜上（0）得 0。
+func hotTerm(score, mid int64) int64 {
+	if score <= 0 || mid <= 0 {
+		return 0
+	}
+	x := float64(score)
+	return int64(math.Round(10000 * x / (x + float64(mid))))
 }
 
 // rerank 同作者打散 + 截断。existing 是这一页已经选中的（补量时传入），它们也计入作者次数、不会重复选。

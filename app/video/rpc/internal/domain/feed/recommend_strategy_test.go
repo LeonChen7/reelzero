@@ -54,6 +54,18 @@ type mockRecommendFeedRepo struct {
 	global []types.FeedIndex
 	hot    []types.FeedIndex
 	inbox  []types.FeedIndex
+	// hotScores 热门榜里的热度分（真实环境只有 Redis 里有）
+	hotScores map[int64]int64
+}
+
+func (m *mockRecommendFeedRepo) GetHotScores(ctx context.Context, videoIDs []int64) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	for _, id := range videoIDs {
+		if s, ok := m.hotScores[id]; ok {
+			out[id] = s
+		}
+	}
+	return out, nil
 }
 
 // 三路都按真实 FeedRepo 的语义分页：(score, id) 严格小于游标，游标全 0 是第一页
@@ -324,7 +336,7 @@ func TestRecommendChecksSeenOncePerScannedPage(t *testing.T) {
 // 不按推荐分翻页：因为同作者打散被跳过的高分视频，后面的页里要能出现。
 func TestRecommendDoesNotLoseVideosSkippedForAuthorDiversity(t *testing.T) {
 	videos := map[int64]types.VideoBaseinfo{}
-	populars := map[int64]types.VideoPopular{}
+	hot := map[int64]int64{}
 	var idx []types.FeedIndex
 	for i := int64(1); i <= 6; i++ {
 		author := int64(100) // 1、2、3 是同一个作者，分数最高
@@ -332,13 +344,13 @@ func TestRecommendDoesNotLoseVideosSkippedForAuthorDiversity(t *testing.T) {
 			author = 100 + i
 		}
 		videos[i] = types.VideoBaseinfo{VideoID: i, AuthorID: author, PublishedAtMs: 1796700000000}
-		populars[i] = types.VideoPopular{VideoID: i, HotScore: 10000 - i*1000}
+		hot[i] = 10000 - i*1000
 		idx = append(idx, types.FeedIndex{VideoID: i, Score: 1796700000000})
 	}
 	s := NewRecommendStrategy(
 		&mockRecommendVideoRepo{videos: videos},
-		&mockRecommendPopularRepo{populars: populars},
-		&mockRecommendFeedRepo{global: idx},
+		&mockRecommendPopularRepo{populars: map[int64]types.VideoPopular{}},
+		&mockRecommendFeedRepo{global: idx, hotScores: hot},
 		&mockRecommendQoSRepo{},
 		&mockRecommendSeenRepo{seen: map[int64]map[int64]bool{}},
 		DefaultRecommendConfig(),
@@ -400,5 +412,57 @@ func TestRecommendLoggedOutFallsBackToTimeline(t *testing.T) {
 	got := scroll(t, s, 0, 4)
 	if fmt.Sprint(got) != "[10 9 8 7 6 5 4 3 2 1]" {
 		t.Fatalf("logged-out feed = %v, want newest first", got)
+	}
+}
+
+// 热度分只在 Redis 的热门榜里；popularRepo（MySQL 的 video_stat）没有这一列，返回的 HotScore 永远是 0。
+// 打分必须从热门榜取。之前的测试在 populars 里直接给 HotScore 赋值，真实仓储从来不填，线上热度这一项一直是 0。
+func TestRecommendRanksByHotListScore(t *testing.T) {
+	videos := map[int64]types.VideoBaseinfo{}
+	var idx []types.FeedIndex
+	for i := int64(1); i <= 3; i++ {
+		videos[i] = types.VideoBaseinfo{VideoID: i, AuthorID: 100 + i, PublishedAtMs: 1796700000000}
+		idx = append(idx, types.FeedIndex{VideoID: i, Score: 1796700000000})
+	}
+	s := NewRecommendStrategy(
+		&mockRecommendVideoRepo{videos: videos},
+		&mockRecommendPopularRepo{populars: map[int64]types.VideoPopular{}}, // 和 MySQL 一样：没有热度分
+		&mockRecommendFeedRepo{global: idx, hotScores: map[int64]int64{1: 35000, 2: 500000}},
+		&mockRecommendQoSRepo{},
+		&mockRecommendSeenRepo{seen: map[int64]map[int64]bool{}},
+		DefaultRecommendConfig(),
+	)
+	res, err := s.GetFeed(context.Background(), 1, "", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int64
+	for _, v := range res.Videos {
+		got = append(got, v.VideoID)
+	}
+	if fmt.Sprint(got) != "[2 1 3]" {
+		t.Fatalf("order = %v, want [2 1 3] (by hot-list score; video 3 is not on the list)", got)
+	}
+	// 返回给前端的是原始热度分，不是打分用的换算值
+	if res.Populars[0].HotScore != 500000 {
+		t.Fatalf("returned hot score = %d, want the raw 500000", res.Populars[0].HotScore)
+	}
+}
+
+// 热度分换算到 0~10000：mid 处得 5000，单调递增，有上界，不在榜上得 0。
+func TestHotTerm(t *testing.T) {
+	if got := hotTerm(35000, 35000); got != 5000 {
+		t.Fatalf("hotTerm(mid) = %d, want 5000", got)
+	}
+	if hotTerm(0, 35000) != 0 || hotTerm(-1, 35000) != 0 {
+		t.Fatal("a video that is not on the hot list must score 0")
+	}
+	prev := int64(-1)
+	for _, s := range []int64{1, 1000, 35000, 100000, 1000000, 100000000} {
+		got := hotTerm(s, 35000)
+		if got <= prev || got > 10000 {
+			t.Fatalf("hotTerm(%d) = %d: must increase and stay within 10000 (previous %d)", s, got, prev)
+		}
+		prev = got
 	}
 }
