@@ -53,7 +53,7 @@ func TestCreateUser_ConcurrentSameUsername(t *testing.T) {
 	}
 }
 
-// 软删的唯一索引 (username, status)：同一个用户名被删第二次时会撞索引。这条记录的是现状（L-s04-softdelete）。
+// 软删的唯一索引 (username, status)：同一个用户名被删第二次时会撞索引。这条测试记录的是现状。
 func TestDeleteUserByID_SecondDeleteOfSameUsernameFails(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -68,7 +68,7 @@ func TestDeleteUserByID_SecondDeleteOfSameUsernameFails(t *testing.T) {
 	}
 }
 
-// s05：登录时把旧哈希升级成新格式。WHERE 带上旧哈希，期间密码被改过就不覆盖。
+// 登录时把旧哈希升级成新格式。WHERE 带上旧哈希，期间密码被改过就不覆盖。
 func TestUpdatePasswordHash_OnlyReplacesExpectedHash(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()

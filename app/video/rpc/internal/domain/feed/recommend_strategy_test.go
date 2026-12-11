@@ -274,8 +274,7 @@ func scroll(t *testing.T, s *RecommendStrategy, viewer int64, limit int32) []int
 	return nil
 }
 
-// L-s09-dry：修复前每一路只看最前面的 limit*3 条。用户把它们看完，推荐就空了，
-// 哪怕库里还有很多没看过的。现在要能一直刷到把整个库看完，而且一个都不重复。
+// 每一路召回要能越过看过的往下找：一直刷，直到把整个库看完，而且一个都不重复。
 func TestRecommendKeepsGoingUntilTheCatalogIsExhausted(t *testing.T) {
 	videos, populars, idx := catalog(120)
 	seen := &mockRecommendSeenRepo{seen: map[int64]map[int64]bool{}}
@@ -301,7 +300,7 @@ func TestRecommendKeepsGoingUntilTheCatalogIsExhausted(t *testing.T) {
 	}
 }
 
-// L-s09-n-plus-1：修复前每个候选单独调一次 IsSeen。现在每翻一页召回只查一次。
+// 查曝光记录要批量：每翻一页召回只查一次，不是每个候选查一次。
 func TestRecommendChecksSeenOncePerScannedPage(t *testing.T) {
 	videos, populars, idx := catalog(40)
 	seen := &mockRecommendSeenRepo{seen: map[int64]map[int64]bool{}}
@@ -322,8 +321,7 @@ func TestRecommendChecksSeenOncePerScannedPage(t *testing.T) {
 	}
 }
 
-// L-s09-cursor：修复前用“推荐分 < 游标”翻页。因为同作者打散被跳过的高分视频，
-// 下一页会因为分数比游标高而被永远过滤掉。
+// 不按推荐分翻页：因为同作者打散被跳过的高分视频，后面的页里要能出现。
 func TestRecommendDoesNotLoseVideosSkippedForAuthorDiversity(t *testing.T) {
 	videos := map[int64]types.VideoBaseinfo{}
 	populars := map[int64]types.VideoPopular{}

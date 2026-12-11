@@ -19,7 +19,7 @@ services:
 
   redis:
     # volatile-lru：内存满了只淘汰带 TTL 的缓存 key。点赞的待落库变更、Feed 收件箱等没有 TTL 的数据不会被悄悄删掉。
-    # 原来的 allkeys-lru 会把它们和缓存一视同仁地淘汰（s06）。
+    # 不要用 allkeys-lru：它会把这些数据和缓存一视同仁地淘汰。
     command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru", "--appendonly", "yes"]
 
   jaeger:

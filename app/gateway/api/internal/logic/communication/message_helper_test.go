@@ -5,7 +5,7 @@ import (
 	"unicode/utf8"
 )
 
-// 修复前按字节截断 content[:50]：中文切在半个字中间，proto3 的 string 字段序列化时会拒绝非法 UTF-8。
+// 按字节截断 content[:50] 会把中文切在半个字中间，proto3 的 string 字段序列化时会拒绝非法 UTF-8。
 func TestExcerptKeepsValidUTF8(t *testing.T) {
 	text := "这个视频拍得真好看，尤其是最后那个镜头，光线和构图都很讲究，期待下一期"
 	if utf8.ValidString(text[:50]) {

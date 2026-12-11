@@ -115,7 +115,7 @@ func collect(t *testing.T, s Strategy, viewer int64, limit int32) []int64 {
 	return nil
 }
 
-// L-s08-cursor：时间线先翻 Redis 候选池，翻完接着翻 MySQL，中间不重复、不遗漏。
+// 时间线先翻 Redis 候选池，翻完接着翻 MySQL，中间不重复、不遗漏。
 func TestTimelineContinuesFromPoolIntoMySQL(t *testing.T) {
 	m := newMemFeed(17, 7) // 17 个视频，候选池只有最新的 7 个
 	s := NewTimelineStrategy(m, m, m)
@@ -147,8 +147,7 @@ func TestFollowingCursorComesFromIndex(t *testing.T) {
 	}
 }
 
-// 修复前游标从“按本机时区格式化、按 UTC 解析”的字符串反解，美国中部时区会早 6 小时。
-// 现在游标就是索引的 score，原样往返。
+// 游标就是索引的 score，原样往返，和本机时区无关。
 func TestTimelineCursorKeepsMilliseconds(t *testing.T) {
 	m := newMemFeed(4, 4)
 	m.videos[4] = types.VideoBaseinfo{VideoID: 4, PublishedAtMs: 1796700005999, CreatedAt: "2026-12-08 21:00:00"}

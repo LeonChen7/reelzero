@@ -21,8 +21,8 @@ const (
 	hotVideosKey = "hot:videos"
 	// hotVideosActivityKey 视频最后活跃时间索引：member=video_id, score=活跃时间戳(UnixMilli)
 	hotVideosActivityKey = "hot:videos:activity"
-	// inboxCap 每个收件箱最多保留的条数：只留最新的，旧的由 MySQL 兜底（s08）。
-	// 修复前收件箱只增不减，又没有 TTL，在 volatile-lru 下永远不会被淘汰。
+	// inboxCap 每个收件箱最多保留的条数：只留最新的，旧的由 MySQL 兜底。
+	// 收件箱没有 TTL，在 volatile-lru 下不会被淘汰，必须自己限制大小。
 	inboxCap = 500
 	// tieFetchLimit 同一个 score 上最多取多少个成员做精断。同一毫秒发布的视频不会有这么多；
 	// 热度分同分的可能多一些，超过时这一页会少几条，但不会重复或越过游标。
@@ -89,7 +89,7 @@ func (r *FeedRepo) FanoutInbox(ctx context.Context, videoID int64, userIDs []int
 	return err
 }
 
-// AddToInbox 把若干视频写进一个用户的收件箱（关注时回填用），同样只保留最新的 inboxCap 条（s08）。
+// AddToInbox 把若干视频写进一个用户的收件箱（关注时回填用），同样只保留最新的 inboxCap 条。
 func (r *FeedRepo) AddToInbox(ctx context.Context, uid int64, videos []types.FeedIndex) error {
 	if len(videos) == 0 {
 		return nil
@@ -104,7 +104,7 @@ func (r *FeedRepo) AddToInbox(ctx context.Context, uid int64, videos []types.Fee
 	})
 }
 
-// RemoveFromInbox 从一个用户的收件箱删掉若干视频（取关时清理用）。不存在的成员会被忽略（s08）。
+// RemoveFromInbox 从一个用户的收件箱删掉若干视频（取关时清理用）。不存在的成员会被忽略。
 func (r *FeedRepo) RemoveFromInbox(ctx context.Context, uid int64, videoIDs []int64) error {
 	if len(videoIDs) == 0 {
 		return nil
@@ -128,10 +128,7 @@ func (r *FeedRepo) GetUserInbox(ctx context.Context, uid, beforeMs, beforeID int
 	return r.pageBefore(ctx, inboxKey(uid), beforeMs, beforeID, limit)
 }
 
-// pageBefore 游标分页：返回 (score, id) 严格小于 (beforeScore, beforeID) 的前 limit 个成员，按 (score, id) 倒序（s08）。
-//
-// 修复前是 ZREVRANGEBYSCORE key +inf (lastTimeMs+1)，取的是比游标**更新**的视频：
-// 第二页拿到的还是第一页那几条，关注流和最新流翻不到第二页。
+// pageBefore 游标分页：返回 (score, id) 严格小于 (beforeScore, beforeID) 的前 limit 个成员，按 (score, id) 倒序。
 //
 // 分两段取：
 //  1. 和游标同分的成员（同一毫秒发布的视频、同一热度分的视频），只保留 id 比游标小的；
@@ -266,10 +263,9 @@ func (r *FeedRepo) CleanupExpiredHotVideos(ctx context.Context, cutoffMs int64, 
 		}
 	}
 
-	// 2. 控制规模：只保留热度最高的 keepTopN 个（s09）。
-	// rank 按 score 升序，0 是热度最低的。修复前删的是 rank keepTopN 到末尾，也就是热度**最高**的那些，
-	// 留下了最冷的 keepTopN 个；活跃时间那个 ZSet 又按活跃时间单独裁剪，两边留下的成员对不上。
-	// 现在先找出热度最低的那批，再从两个 ZSet 里一起删。
+	// 2. 控制规模：只保留热度最高的 keepTopN 个。
+	// rank 按 score 升序，0 是热度最低的，要删的是 rank 0 开始的那一段，不是 keepTopN 到末尾。
+	// 活跃时间那个 ZSet 的顺序不同，不能按 rank 单独裁剪：先找出热度最低的那批，再从两个 ZSet 里一起删。
 	if keepTopN > 0 {
 		coldest, err := r.rdb.ZrangeCtx(ctx, hotVideosKey, 0, int64(-keepTopN-1))
 		if err != nil {
@@ -289,7 +285,7 @@ func (r *FeedRepo) CleanupExpiredHotVideos(ctx context.Context, cutoffMs int64, 
 	return nil
 }
 
-// SetHotScores 覆盖已在热门榜里的视频的热度分（ZADD XX：不存在的不新增），不动活跃时间（s09）。
+// SetHotScores 覆盖已在热门榜里的视频的热度分（ZADD XX：不存在的不新增），不动活跃时间。
 // 定时重算用：热度会随时间衰减，但只有发生互动时才会重算，没人互动的视频会一直停在当时的分数上。
 func (r *FeedRepo) SetHotScores(ctx context.Context, scores map[int64]int64) error {
 	if len(scores) == 0 {
@@ -305,9 +301,7 @@ func (r *FeedRepo) SetHotScores(ctx context.Context, scores map[int64]int64) err
 
 // GetHotVideosByCursor 从 hot:videos 取 (热度分, video_id) 严格小于游标的索引，按热度倒序。
 // cursorVideoID 为 0 表示第一页（热度分本身可能是 0，不能用它判断）。
-//
-// 修复前把上下界传反了：go-zero 的参数是 (min, max)，原来传的是 (cursorScore-1, -inf)，
-// 相当于 ZREVRANGEBYSCORE key -inf cursorScore-1，max < min，永远返回空，热门榜一直在走 MySQL 兜底（s08）。
+// 注意 go-zero 的 ZrevrangebyscoreWithScoresAndLimitCtx 参数顺序是 (min, max)。
 func (r *FeedRepo) GetHotVideosByCursor(ctx context.Context, cursorScore, cursorVideoID int64, limit int) ([]types.FeedIndex, error) {
 	if cursorVideoID == 0 {
 		cursorScore = 0

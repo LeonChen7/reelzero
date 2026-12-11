@@ -47,7 +47,7 @@ func (l *FavoriteVideoLogic) FavoriteVideo(req *types.FavoriteVideoRequest) (res
 	// 互动成功后触发热度分重算（Kafka 事件解耦）。
 	l.svcCtx.TriggerHotScoreRecalc(l.ctx, req.VideoId)
 
-	// 收藏通知交给后台任务，不等它完成（s07）。消息类型沿用 LIKE，去重键单独一类，不会和点赞互相吞掉
+	// 收藏通知交给后台任务，不等它完成。消息类型沿用 LIKE，去重键单独一类，不会和点赞互相吞掉
 	communication.NotifyInteraction(l.ctx, l.svcCtx, communication.Notice{
 		SenderID: userID, VideoID: req.VideoId, Type: "LIKE",
 		Title: "收到收藏", Content: "有人收藏了你的视频",

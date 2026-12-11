@@ -6,7 +6,7 @@ import (
 	"github.com/bwmarrin/snowflake"
 )
 
-// 复现修复前的问题：两个副本都用节点 ID 1，交替生成时 ID 大量重复。
+// 两个副本都用节点 ID 1，交替生成时 ID 大量重复：节点号不能写死。
 func TestSameNodeIDCollides(t *testing.T) {
 	a, _ := snowflake.NewNode(1)
 	b, _ := snowflake.NewNode(1)

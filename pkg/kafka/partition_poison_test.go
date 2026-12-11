@@ -49,8 +49,8 @@ func (r *itemReader) lastCommitted() int64 {
 	return r.committed[len(r.committed)-1]
 }
 
-// L-s07-poison：offset 3 是一条解析不了的消息。修复前它既不 init 也不 markDone，
-// 连续前缀停在 2，之后 4..9 全部处理成功也提交不上去；进程重启会从 3 开始把它们全部重放一遍。
+// offset 3 是一条解析不了的消息。它也要算作处理完，否则连续前缀停在 2，
+// 之后 4..9 全部处理成功也提交不上去；进程重启会从 3 开始把它们全部重放一遍。
 func TestPartition_PoisonMessageDoesNotStallCommits(t *testing.T) {
 	const total = 10
 	const poison = 3

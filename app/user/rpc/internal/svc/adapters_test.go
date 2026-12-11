@@ -13,10 +13,9 @@ import (
 	"github.com/zeromicro/go-zero/core/stores/redis"
 )
 
-const testSecret = "s05-test-secret"
+const testSecret = "adapters-test-secret"
 
 // 用真实的 TokenAdapter + 内存 Redis（miniredis）走一遍刷新，覆盖 domain 和 adapter 之间的接缝。
-// 修复前 ParseToken 返回 interface{}，domain 断言成一个没人实现的接口，这里第一步就会拿到「无效的刷新令牌」。
 func newAuth(t *testing.T) (*userdomain.AuthService, *TokenAdapter, *redis.Redis) {
 	t.Helper()
 	mr := miniredis.RunT(t)
@@ -74,7 +73,6 @@ func TestAccessTokenCannotRefresh(t *testing.T) {
 }
 
 // 同一个 refresh token 被 16 个请求同时拿去刷新，只能成功一次。
-// 修复前是 GET 再 DEL+SET，多个请求都能在别人 DEL 之前 GET 到。
 func TestConcurrentRefreshSucceedsOnce(t *testing.T) {
 	auth, ta, rdb := newAuth(t)
 	rt := issueRefresh(t, ta, rdb, 7)

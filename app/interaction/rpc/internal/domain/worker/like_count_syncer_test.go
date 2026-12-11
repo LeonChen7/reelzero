@@ -60,8 +60,8 @@ func (e *env) seedLikes(t *testing.T, videoID int64, users ...int64) {
 	testutil.AssertNoErr(t, e.stat.SetLikeCount(ctx, videoID, int64(len(users))))
 }
 
-// L-s06-ttl-wipe：MySQL 里有 3 个历史点赞，Redis 里这个视频的集合已经没了（30 天 TTL 到期、被淘汰、Redis 重启）。
-// 第 4 个人点赞、syncer 跑一轮之后，MySQL 应该是 4 个人。修复前 syncer 以 Redis 为准，结果只剩 1 个人。
+// MySQL 里有 3 个历史点赞，Redis 里这个视频的集合已经没了（30 天 TTL 到期、被淘汰、Redis 重启）。
+// 第 4 个人点赞、syncer 跑一轮之后，MySQL 应该是 4 个人，而不是以 Redis 为准只剩 1 个。
 func TestSyncKeepsHistoryWhenRedisLostTheSet(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()

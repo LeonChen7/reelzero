@@ -17,7 +17,7 @@ func CreateUser(ctx context.Context, db *gorm.DB, user *UserBaseinfo) error {
 
 	if err := db.WithContext(ctx).Create(user).Error; err != nil {
 		// 并发注册同一个用户名：两个请求都通过了 domain 层的“先查后插”，后到的那个撞上 uk_username_status。
-		// 修复前这里统一包成系统错误，用户看到的是「系统繁忙」（s04 修复）
+		// 这是业务错误，不是系统错误
 		if dbx.IsDuplicateKey(err) {
 			return xerr.NewInvalidParam("用户名已存在，请更换后重试")
 		}
@@ -64,7 +64,7 @@ func UpdateUserPhotoByID(ctx context.Context, db *gorm.DB, userID int64, photoUR
 	return nil
 }
 
-// UpdatePasswordHash 把 oldHash 换成 newHash（s05：登录时升级旧格式的密码哈希）。
+// UpdatePasswordHash 把 oldHash 换成 newHash（登录时把旧参数的密码哈希升级成新参数）。
 // WHERE 里带上 oldHash：这期间密码如果被别的请求改过，就不覆盖。没有命中返回 false，不算错误。
 func UpdatePasswordHash(ctx context.Context, db *gorm.DB, userID int64, oldHash, newHash string) (bool, error) {
 	result := db.WithContext(ctx).Model(&UserBaseinfo{}).

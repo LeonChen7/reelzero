@@ -45,10 +45,10 @@ func main() {
 			reflection.Register(grpcServer)
 		}
 	})
-	// gRPC 服务端默认最多收 4MB，而 PublishVideo 会把整个视频塞进一条消息（s03 修复）。
-	// 长期方案是客户端直传对象存储（s13），这里先放宽到和网关 MaxBytes 一致的 200MB。
+	// gRPC 服务端默认最多收 4MB，而 PublishVideo 会把整个视频塞进一条消息。
+	// 长期方案是客户端直传对象存储，这里先放宽到和网关 MaxBytes 一致的 200MB。
 	s.AddOptions(grpc.MaxRecvMsgSize(maxRecvMsgSize))
-	// 让 CodeError 的业务码穿过 gRPC（s03 修复）
+	// 让 CodeError 的业务码穿过 gRPC
 	s.AddUnaryInterceptors(xerr.UnaryServerInterceptor)
 	appLogger.RegisterLogxBridge()
 	defer s.Stop()

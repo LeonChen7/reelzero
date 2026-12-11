@@ -75,7 +75,7 @@ func NewProducerWithConfig(cfg ProducerConfig) *Producer {
 
 	// 说明：本封装按 cfg.Async 决定是否异步写；由调用方根据场景选择。
 	// 异步模式下 WriteMessages 只把消息放进缓冲就返回，不会因为 broker 慢而阻塞调用方，
-	// 所以调用方不需要再自己开 goroutine 发送（s07）。
+	// 所以调用方不需要再自己开 goroutine 发送。
 	errCh := make(chan error, producerErrQueueSize)
 
 	p := &Producer{errCh: errCh}
@@ -91,8 +91,8 @@ func NewProducerWithConfig(cfg ProducerConfig) *Producer {
 		BatchBytes:   int64(cfg.BatchBytes),
 		BatchTimeout: cfg.BatchTimeout,
 		ErrorLogger:  kafka.LoggerFunc(func(format string, a ...interface{}) { appLogger.Errorf("[kafka] write error: "+format, a...) }),
-		// 异步模式下 WriteMessages 只是放进缓冲，真正的发送结果只能从 Completion 拿到。
-		// 修复前没设 Completion，Errors() 通道永远是空的，几处 WatchErrors 一直收不到任何错误（s07）。
+		// 异步模式下 WriteMessages 只是放进缓冲，真正的发送结果只能从 Completion 拿到，
+		// 不设 Completion 的话 Errors() 通道永远是空的。
 		Completion: p.onCompletion,
 	}
 	return p
@@ -126,7 +126,7 @@ func (k *Producer) SendMessage(ctx context.Context, m *Event) error {
 	return k.SendMessages(ctx, m)
 }
 
-// SendMessages 一次 WriteMessages 写多条消息（s07）。
+// SendMessages 一次 WriteMessages 写多条消息。
 //
 // 异步模式下 WriteMessages 把消息放进缓冲就返回，但放之前要知道 topic 有几个分区：
 // kafka-go 会查一次元数据（默认缓存 6 秒）。缓存过期又连不上 broker 时，这一步会一直等到 ctx 结束

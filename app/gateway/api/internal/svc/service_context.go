@@ -27,10 +27,10 @@ type ServiceContext struct {
 	RateLimit              rest.Middleware
 	hotScoreRecalcProducer HotScoreRecalcProducer
 	TrackingEventProducer  TrackingEventProducer
-	// Background 请求返回之后再做的事（通知等），有界并发（s07）
+	// Background 请求返回之后再做的事（通知等），有界并发
 	Background *BackgroundTasks
 	// Fanout 发布视频后的关注流扇出。单独一个池子：一次扇出要翻几页粉丝、写上万个收件箱，
-	// 比通知慢得多，混在一起会把通知挤掉（s08）
+	// 比通知慢得多，混在一起会把通知挤掉
 	Fanout              *BackgroundTasks
 	followInboxProducer FollowInboxProducer
 }
@@ -47,7 +47,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		Background: NewBackgroundTasks(8, 1000, 5*time.Second),
 		// 2 个 worker、最多排队 100 次发布、每次扇出最多 30 秒
 		Fanout: NewBackgroundTasks(2, 100, 30*time.Second),
-		// Kafka 没启用时也要有一个实现，否则埋点接口会在 nil 接口上调方法直接 panic（s07）
+		// Kafka 没启用时也要有一个实现，否则埋点接口会在 nil 接口上调方法直接 panic
 		TrackingEventProducer: noopTrackingEventProducer{},
 	}
 
@@ -110,7 +110,7 @@ func (s *ServiceContext) TriggerHotScoreRecalc(ctx context.Context, videoID int6
 	}
 }
 
-// SyncFollowInbox 关注 / 取关成功后，通知 video.rpc 修正关注者的收件箱（s08）。
+// SyncFollowInbox 关注 / 取关成功后，通知 video.rpc 修正关注者的收件箱。
 // 走 Kafka：关注流少了或多了视频是用户看得见的错误，事件要能扛住 video.rpc 暂时不可用。
 // Kafka 没启用时不做，关注流只是少了回填、多了取关的人的旧视频。
 func (s *ServiceContext) SyncFollowInbox(ctx context.Context, userID, authorID int64, follow bool) {

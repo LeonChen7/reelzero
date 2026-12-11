@@ -39,7 +39,7 @@ func (r *inboxRecorder) RemoveFromInbox(_ context.Context, _ int64, ids []int64)
 	return nil
 }
 
-// L-s08-follow-gap：关注时回填对方最近的视频（分数用毫秒发布时间），取关时删掉对方的视频。
+// 关注时回填对方最近的视频（分数用毫秒发布时间），取关时删掉对方的视频。
 func TestSyncFollowInbox(t *testing.T) {
 	repo := &authorVideos{}
 	for i := int64(30); i >= 1; i-- {

@@ -62,7 +62,7 @@ func (b *hotBoard) SetHotScores(_ context.Context, scores map[int64]int64) error
 	return nil
 }
 
-// L-s09-hot-stale：热度分要按“现在”重算。昨天的爆款没人再碰，分数应该掉到今天的新视频下面。
+// 热度分要按“现在”重算。昨天的爆款没人再碰，分数应该掉到今天的新视频下面。
 func TestRefreshHotScoresDecaysOldVideos(t *testing.T) {
 	now := time.Now()
 	calc := &feedpkg.HotScoreCalculator{BaseScore: 100, LikeWeight: 5, CommentWeight: 10, FavoriteWeight: 3, Gravity: 1.5}
@@ -95,7 +95,7 @@ func TestRefreshHotScoresDecaysOldVideos(t *testing.T) {
 	}
 }
 
-// L-s09-visits：真正开始播放才算一次访问。
+// 真正开始播放才算一次访问。
 func TestPlayEventCountsAVisit(t *testing.T) {
 	stats := &popularStats{visits: map[int64]int64{}}
 	h := NewTrackingEventHandler(nil, nil, &VideoService{popularRepo: stats})

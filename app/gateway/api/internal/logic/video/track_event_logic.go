@@ -29,7 +29,7 @@ const maxTrackingEventsPerRequest = 100
 
 func (l *TrackEventLogic) TrackEvent(req *types.TrackingEventsRequest) (resp *types.TrackingEventResponse, err error) {
 	userID, _ := myutils.GetUserIDFromContext(l.ctx)
-	// 一个请求最多带 100 个事件（s07）：客户端本来就按批上报，限制住单个请求能塞进 Kafka 的量
+	// 一个请求最多带 100 个事件：客户端本来就按批上报，限制住单个请求能塞进 Kafka 的量
 	if len(req.Events) > maxTrackingEventsPerRequest {
 		return nil, xerr.NewInvalidParam(fmt.Sprintf("一次最多上报 %d 个埋点事件", maxTrackingEventsPerRequest))
 	}

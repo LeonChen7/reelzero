@@ -21,7 +21,7 @@ type RecommendConfig struct {
 	SeenTTL time.Duration
 	// 曝光记录最大容量（由 FeedSeenRepo 使用）
 	SeenMaxSize int
-	// MaxScanPerSource 每一路召回最多往下翻多少条，找不够没看过的就停（s09）
+	// MaxScanPerSource 每一路召回最多往下翻多少条，找不够没看过的就停
 	MaxScanPerSource int
 	// 打分权重
 	Weights ScorerWeights
@@ -106,10 +106,10 @@ func (s *RecommendStrategy) Name() string {
 
 // GetFeed 读取推荐 Feed 一页：从三路召回里找出这个用户**没看过**的视频，打分、打散，取前 limit 个。
 //
-// 翻页靠曝光记录而不是游标（s09）：每返回一页就把这些视频记为已曝光，下一页自然不会再出现。
-// 修复前是“按推荐分过滤掉比游标分数高的”，而推荐分里有时效分、每次请求都在变；
-// 因为同作者打散而被跳过的高分视频，下一页也会因为分数比游标高而被永远过滤掉。
-// 返回的 NextCursor 只是一个“这是续页”的标记，内容不再参与过滤。
+// 翻页靠曝光记录而不是游标：每返回一页就把这些视频记为已曝光，下一页自然不会再出现。
+// 不能按推荐分做游标：推荐分里有时效分、每次请求都在变，因为同作者打散而被跳过的高分视频
+// 下一页会因为分数比游标高而被永远过滤掉。
+// 返回的 NextCursor 只是一个“这是续页”的标记，内容不参与过滤。
 func (s *RecommendStrategy) GetFeed(ctx context.Context, viewerID int64, cursor string, limit int32) (*Result, error) {
 	if limit <= 0 || limit > 100 {
 		return nil, xerr.NewInvalidParam("每页数量必须在1-100之间")
@@ -240,10 +240,9 @@ func (s *RecommendStrategy) recall(ctx context.Context, viewerID int64, want int
 }
 
 // scanUnseen 沿着一路召回往下翻，每一页用一次往返查出哪些看过，直到凑够 want 个没看过的、
-// 这一路翻完，或者翻过 MaxScanPerSource 条（s09）。
+// 这一路翻完，或者翻过 MaxScanPerSource 条。
 //
-// 修复前每一路只取最前面的 limit*3 条，再逐个判断有没有看过。看过的越多，剩下的越少；
-// 用户把这 3 路最前面的那几十个看完，推荐就空了，哪怕库里还有几千个没看过的视频。
+// 只取每一路最前面的几十条是不够的：用户把它们看完，推荐就空了，哪怕库里还有几千个没看过的视频。
 func (s *RecommendStrategy) scanUnseen(
 	ctx context.Context,
 	viewerID int64,
@@ -396,7 +395,7 @@ func (s *RecommendStrategy) rerank(scored []recommendCandidate, existing []recom
 }
 
 // fillFromMySQL 三路 Redis 召回都不够时，从 MySQL 按发布时间往前找没看过的视频补量。
-// 修复前这里只取“最新的 need*2 个”，它们和全站候选池的头部是同一批，早就看过了，补不进任何东西。
+// 只取“最新的几个”没用：它们和全站候选池的头部是同一批，早就看过了。
 func (s *RecommendStrategy) fillFromMySQL(ctx context.Context, viewerID int64, selected []recommendCandidate, limit int32) []recommendCandidate {
 	var beforeMs, beforeID int64
 	var unseen []recommendCandidate

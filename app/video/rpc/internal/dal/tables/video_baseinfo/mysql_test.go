@@ -141,9 +141,9 @@ func TestGetVideoByLastTime_CursorPath(t *testing.T) {
 	})
 }
 
-// TestGetVideosByCursor_PagesToTheEnd 按 (created_at, video_id) 游标一页页翻到底（L-s08-cursor）。
-// 修复前参数是毫秒整数，和 DATETIME 列比较：MySQL 转不成日期，SQLite 里整数永远小于文本，
-// 两边都是第二页起返回空。这里还放了同一毫秒发布的几个视频，检查 video_id 精断。
+// TestGetVideosByCursor_PagesToTheEnd 按 (created_at, video_id) 游标一页页翻到底。
+// 参数必须是时间而不是毫秒整数：和 DATETIME 列比较时，MySQL 转不成日期，SQLite 里整数永远小于文本，
+// 两边都会从第二页起返回空。这里还放了同一毫秒发布的几个视频，检查 video_id 精断。
 func TestGetVideosByCursor_PagesToTheEnd(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()

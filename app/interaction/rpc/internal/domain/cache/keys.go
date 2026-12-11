@@ -4,7 +4,7 @@ import "fmt"
 
 const (
 	// VideoLikeUsersKey 点赞某视频的用户集合，key 后缀为 video_id。
-	// 用于幂等去重和“我是否点过赞”。它只是 MySQL 的缓存：丢了（过期、被淘汰、Redis 重启）可以从 MySQL 重建（s06）。
+	// 用于幂等去重和“我是否点过赞”。它只是 MySQL 的缓存：丢了（过期、被淘汰、Redis 重启）可以从 MySQL 重建。
 	VideoLikeUsersKey = "video:like:users:%d"
 	// UserLikeVideosKey 某用户点赞的视频有序集合，key 后缀为 user_id，成员是 video_id。
 	// score = 点赞时间毫秒时间戳，用于按时间倒序分页查询。
@@ -14,7 +14,7 @@ const (
 	// LikeDirtyKey 记录有待 flush 到 MySQL 的视频 ID。
 	LikeDirtyKey = "video:like:dirty"
 	// VideoLikeOpsKey 某视频还没落库的点赞变更，hash：user_id → "1"（点赞）/ "0"（取消）。
-	// syncer 只把这里记录的变更写进 MySQL，不再拿整个 Redis 集合去覆盖 MySQL（s06）。没有 TTL。
+	// syncer 只把这里记录的变更写进 MySQL，不再拿整个 Redis 集合去覆盖 MySQL。没有 TTL。
 	VideoLikeOpsKey = "video:like:ops:%d"
 	// VideoLikeInflightKey syncer 正在落库的那一批变更。落库成功才删除；进程中途崩溃，下一轮接着处理。
 	VideoLikeInflightKey = "video:like:ops:inflight:%d"

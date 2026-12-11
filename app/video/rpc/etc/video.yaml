@@ -5,7 +5,7 @@ Etcd:
   - "${ETCD_HOSTS}"
   Key: video.rpc
 
-# zrpc 服务端默认 2s 超时；上传视频要先收完整个请求再传 OSS，单独放宽（s03 修复）
+# zrpc 服务端默认 2s 超时；上传视频要先收完整个请求再传 OSS，单独放宽
 MethodTimeouts:
   - FullMethod: /video.VideoService/PublishVideo
     Timeout: 120s

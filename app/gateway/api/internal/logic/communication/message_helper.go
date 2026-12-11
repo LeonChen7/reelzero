@@ -21,8 +21,8 @@ type Notice struct {
 	EventID  string
 }
 
-// 稳定的去重键（s07）。修复前 EventID 带毫秒时间戳，每次都不一样，去重形同虚设：
-// 点赞、取消、再点赞，作者会收到两条“有人点赞了你的视频”。messages.event_id 是 varchar(64)，注意长度。
+// 稳定的去重键：同一个人对同一个对象的同一种通知，键必须一样，不能带时间戳，
+// 否则点赞、取消、再点赞，作者会收到两条“有人点赞了你的视频”。messages.event_id 是 varchar(64)，注意长度。
 func LikeEventID(senderID, videoID int64) string { return fmt.Sprintf("LIKE:%d:%d", senderID, videoID) }
 func FavoriteEventID(senderID, videoID int64) string {
 	return fmt.Sprintf("FAVORITE:%d:%d", senderID, videoID)
@@ -30,8 +30,8 @@ func FavoriteEventID(senderID, videoID int64) string {
 func CommentEventID(commentID int64) string { return fmt.Sprintf("COMMENT:%d", commentID) }
 
 // Excerpt 按字符（rune）截断，超出时加省略号。
-// 修复前是 content[:50]，按字节截断：中文一个字 3 个字节，经常切在半个字中间，生成的字符串不是合法 UTF-8。
-// proto3 的 string 字段要求合法 UTF-8，gRPC 客户端序列化请求时就会报错，这条评论通知根本发不出去（s07）。
+// 不能按字节截（content[:50]）：中文一个字 3 个字节，会切在半个字中间，生成的字符串不是合法 UTF-8。
+// proto3 的 string 字段要求合法 UTF-8，gRPC 客户端序列化请求时就会报错，通知发不出去。
 func Excerpt(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
@@ -40,8 +40,8 @@ func Excerpt(s string, n int) string {
 	return string(r[:n]) + "..."
 }
 
-// NotifyInteraction 把通知交给网关的后台任务执行，立即返回（s07）。
-// 修复前在请求里同步调 video.rpc 和 communication.rpc，用户要等两个 RPC 都结束才拿到点赞结果。
+// NotifyInteraction 把通知交给网关的后台任务执行，立即返回。
+// 通知和点赞结果无关，不让用户等 video.rpc 和 communication.rpc 两个 RPC。
 func NotifyInteraction(ctx context.Context, svcCtx *svc.ServiceContext, n Notice) {
 	if n.SenderID == 0 || n.VideoID == 0 {
 		return

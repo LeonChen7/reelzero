@@ -42,7 +42,7 @@ type AuthConfig struct {
 	// 配置为空列表时回退到 middleware/token.DefaultPublicPaths。
 	PublicPaths []string `json:"PublicPaths"`
 	// SecureCookie 为 true 时登录 Cookie 带 Secure 属性，浏览器只在 HTTPS 下发送。
-	// 本地 http://localhost 开发保持 false，部署到 HTTPS 后打开（s05 修复）。
+	// 本地 http://localhost 开发保持 false，部署到 HTTPS 后打开。
 	SecureCookie bool `json:",default=false"`
 }
 
@@ -52,7 +52,7 @@ type KafkaConfig struct {
 	Topic   string   `json:"Topic"`
 	// TrackingTopic 埋点事件 topic；为空时使用默认值 tracking-events。
 	TrackingTopic string `json:"TrackingTopic"`
-	// FollowTopic 关注 / 取关事件 topic，video.rpc 消费后修正收件箱；为空时用默认值（s08）。
+	// FollowTopic 关注 / 取关事件 topic，video.rpc 消费后修正收件箱；为空时用默认值。
 	FollowTopic string `json:",optional"`
 	// Enable 是否启用 Kafka 热度分重算链路；false 时回退到同步 RPC 调用。
 	Enable bool `json:"Enable"`

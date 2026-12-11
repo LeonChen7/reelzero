@@ -41,7 +41,7 @@ func main() {
 			reflection.Register(grpcServer)
 		}
 	})
-	// 让 CodeError 的业务码穿过 gRPC（s03 修复）
+	// 让 CodeError 的业务码穿过 gRPC
 	s.AddUnaryInterceptors(xerr.UnaryServerInterceptor)
 	appLogger.RegisterLogxBridge()
 	defer s.Stop()

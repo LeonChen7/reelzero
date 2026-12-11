@@ -18,8 +18,7 @@ import (
 var snowflakeNode *snowflake.Node
 
 func init() {
-	// 修复前这里写死 snowflake.NewNode(1)：同一个服务起多个副本时，所有副本的节点 ID 都是 1，
-	// 同一毫秒内各自从序号 0 开始递增，生成的 ID 一模一样，写库撞主键（s04 修复）。
+	// 节点号不能写死：同一个服务起多个副本时，节点号相同的副本在同一毫秒内会生成一模一样的 ID。
 	hostname, _ := os.Hostname()
 	nodeID, source, err := resolveNodeID(os.Getenv(snowflakeNodeEnv), hostname, os.Getpid())
 	if err != nil {

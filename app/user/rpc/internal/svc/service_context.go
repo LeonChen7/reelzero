@@ -22,7 +22,7 @@ type ServiceContext struct {
 }
 
 func NewServiceContext(c config.Config) *ServiceContext {
-	db := dbx.MustOpen(c.DataSource, c.DBPool) // 配好连接池（s04 修复）
+	db := dbx.MustOpen(c.DataSource, c.DBPool) // 配好连接池
 
 	rdb := redis.MustNewRedis(c.AppRedis)
 	dalRepo := NewRepositories(db)

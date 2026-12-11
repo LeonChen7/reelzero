@@ -56,7 +56,7 @@ func (p *kafkaHotScoreRecalcProducer) Close() error {
 	return p.producer.Close()
 }
 
-// FollowInboxProducer 关注 / 取关事件生产者（s08）。
+// FollowInboxProducer 关注 / 取关事件生产者。
 type FollowInboxProducer interface {
 	Send(ctx context.Context, userID, authorID int64, follow bool) error
 	Close() error
@@ -75,7 +75,7 @@ func NewKafkaFollowInboxProducer(brokers []string, topic string) *kafkaFollowInb
 	return &kafkaFollowInboxProducer{producer: kafka.NewProducer(brokers, topic), topic: topic}
 }
 
-// WatchErrors 记录异步发送失败（s07 接上了 Completion，这里才收得到）。
+// WatchErrors 记录异步发送失败（来自 Producer 的 Completion 回调）。
 func (p *kafkaFollowInboxProducer) WatchErrors() {
 	go func() {
 		for err := range p.producer.Errors() {
@@ -134,10 +134,10 @@ func (p *kafkaTrackingEventProducer) WatchErrors() {
 }
 
 func (p *kafkaTrackingEventProducer) SendBatch(ctx context.Context, userID int64, events []types.TrackingEventRequest) error {
-	// 直接在请求的 goroutine 里发，一批事件一次 WriteMessages（s07）。
+	// 直接在请求的 goroutine 里发，一批事件一次 WriteMessages。
 	// Producer 是异步模式，正常情况下这一步只是放进 kafka-go 的缓冲，微秒级返回；
 	// 只有元数据缓存过期又连不上 broker 时才会等，这里最多等 trackingSendTimeout，然后丢弃这批埋点。
-	// 修复前每个请求另起一个 goroutine 逐条发：goroutine 没有上限，broker 不可用时会一直堆积。
+	// 不要每个请求另起 goroutine 发：goroutine 没有上限，broker 不可用时会一直堆积。
 	// 真正发往 broker 的结果通过 Completion 进 Errors()，由 WatchErrors 记录。
 	batch := make([]*kafka.Event, 0, len(events))
 	for _, ev := range events {

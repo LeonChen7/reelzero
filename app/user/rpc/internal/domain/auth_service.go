@@ -17,7 +17,6 @@ type TokenProvider interface {
 	GenerateRefreshToken(secret string, userID int64) (string, error)
 	SaveRefreshToken(ctx context.Context, rdb *redis.Redis, refreshToken string, userID int64) error
 	// ParseToken 校验签名和有效期，返回 token 里的声明。
-	// 修复前返回 interface{}，调用方再断言成一个谁都没实现的接口，断言永远失败（s05 修复）。
 	ParseToken(secret, tokenStr string) (*TokenClaims, error)
 	// ConsumeRefreshToken 原子地取出并删除 refresh token，同一个 token 只能成功一次。
 	ConsumeRefreshToken(ctx context.Context, rdb *redis.Redis, refreshToken string) (int64, error)
@@ -91,7 +90,7 @@ func (s *AuthService) Login(ctx context.Context, username, password, mfaCode str
 	if err != nil {
 		var codeErr *xerr.CodeError
 		if !errors.As(err, &codeErr) {
-			// 数据库故障：如实报系统错误，让熔断器和告警看得见（修复前一律说“用户名或密码错误”）
+			// 数据库故障：如实报系统错误，让熔断器和告警看得见，不要说成“用户名或密码错误”
 			return nil, xerr.HandleDaoError(err, "Login.GetUserByUsername")
 		}
 		// 用户不存在：也做一次同样耗时的哈希，不让响应时间泄露用户名是否存在
@@ -168,7 +167,7 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldRefreshToken string) 
 		return "", "", xerr.NewUnauthorized("无效的刷新令牌")
 	}
 
-	// 先消费：取出并删除。并发拿同一个 token 刷新的请求只有一个能走到下面（s05 修复）
+	// 先消费：取出并删除。并发拿同一个 token 刷新的请求只有一个能走到下面
 	userID, err := s.token.ConsumeRefreshToken(ctx, s.rdb, oldRefreshToken)
 	if err != nil {
 		return "", "", xerr.NewUnauthorized("刷新令牌已失效")

@@ -28,7 +28,7 @@ type IVideoInteractionRepo interface {
 	GetFavoriteUserIDsByVideoID(ctx context.Context, videoID int64) ([]int64, error)
 	BatchAddFavoriteInteractions(ctx context.Context, videoID int64, userIDs []int64) error
 	BatchRemoveFavoriteInteractions(ctx context.Context, videoID int64, userIDs []int64) error
-	// CountLikesByVideoID / CountFavoritesByVideoID 以 MySQL 为准的计数（s06）。
+	// CountLikesByVideoID / CountFavoritesByVideoID 以 MySQL 为准的计数。
 	CountLikesByVideoID(ctx context.Context, videoID int64) (int64, error)
 	CountFavoritesByVideoID(ctx context.Context, videoID int64) (int64, error)
 	// GetRecentLikedVideoIDs / GetRecentFavoritedVideoIDs 用户最近的点赞/收藏，新的在前（重建 Redis 列表用）。

@@ -62,7 +62,7 @@ func NewVideoService(
 // 返回发布时刻 publishAt，供 gateway 编排扇出时保证 feed:global 与 feed:inbox 的 score 一致。
 func (s *VideoService) PublishVideo(ctx context.Context, videoID, authorID int64, videoObjectKey, coverObjectKey, title, description string) (time.Time, error) {
 	// 截到毫秒：MySQL 的 datetime(3) 只存到毫秒（而且是四舍五入），Redis 索引的 score 也是毫秒。
-	// 两边必须是同一个值，Feed 从 Redis 翻到 MySQL 兜底时才不会漏掉或重复边界上的视频（s08）。
+	// 两边必须是同一个值，Feed 从 Redis 翻到 MySQL 兜底时才不会漏掉或重复边界上的视频。
 	publishAt := time.Now().Truncate(time.Millisecond)
 	if err := s.videoRepo.CreateVideoFromParams(ctx, videoID, authorID, videoObjectKey, coverObjectKey, title, description, publishAt); err != nil {
 		return time.Time{}, err
@@ -107,10 +107,10 @@ const (
 	unfollowScan = 500
 )
 
-// SyncFollowInbox 关注 / 取关之后修正关注者的收件箱（s08）。
+// SyncFollowInbox 关注 / 取关之后修正关注者的收件箱。
 //
-// 推模式只在“发布那一刻”把视频推给当时的粉丝。所以修复前：新关注一个人，看不到他之前发的任何视频；
-// 取关之后，他的视频还一直留在你的关注流里。关注时回填对方最近的 followBackfill 条，取关时把对方的视频删掉。
+// 推模式只在“发布那一刻”把视频推给当时的粉丝：新关注一个人时要回填对方最近的 followBackfill 条，
+// 取关时要把对方的视频删掉，否则关注流和关注关系对不上。
 func (s *VideoService) SyncFollowInbox(ctx context.Context, userID, authorID int64, follow bool) error {
 	if s.feedRepo == nil || userID <= 0 || authorID <= 0 || userID == authorID {
 		return nil
@@ -173,9 +173,9 @@ func (s *VideoService) RecalculateHotScore(ctx context.Context, videoID int64) e
 	return s.feedRepo.RefreshHotScore(ctx, videoID, score, time.Now())
 }
 
-// RefreshHotScores 按当前时间重算热门榜前 limit 个视频的热度分（s09）。
+// RefreshHotScores 按当前时间重算热门榜前 limit 个视频的热度分。
 //
-// 热度公式里有“发布了多少小时”，分数本该随时间不断下降；但修复前只在点赞、播放这类事件发生时才重算，
+// 热度公式里有“发布了多少小时”，分数本该随时间不断下降；只在点赞、播放这类事件发生时重算的话，
 // 一个昨天很火、今天没人碰的视频会一直保持昨天的高分，压在今天的新视频上面。由 HotScoreCleaner 定时调用。
 // 返回重算了多少个。
 func (s *VideoService) RefreshHotScores(ctx context.Context, limit int) (int, error) {
@@ -292,12 +292,12 @@ func (s *VideoService) mergeQoSMetrics(ctx context.Context, populars []types.Vid
 }
 
 // SearchVideos 搜索视频。
-// 访问量不在这里记：出现在搜索结果里不等于被看了，真正的播放由前端上报的 VideoPlay 埋点计数（s09）。
+// 访问量不在这里记：出现在搜索结果里不等于被看了，真正的播放由前端上报的 VideoPlay 埋点计数。
 func (s *VideoService) SearchVideos(ctx context.Context, keyword string, pageNum, pageSize int32) ([]types.VideoBaseinfo, int64, error) {
 	return s.videoRepo.SearchVideosByKeyword(ctx, keyword, pageNum, pageSize)
 }
 
-// GetVideosByAuthor 获取作者视频列表。访问量同样不在这里记（s09）。
+// GetVideosByAuthor 获取作者视频列表。访问量同样不在这里记。
 func (s *VideoService) GetVideosByAuthor(ctx context.Context, authorID int64, pageNum, pageSize int32) ([]types.VideoBaseinfo, int64, error) {
 	return s.videoRepo.GetVideosByAuthorID(ctx, authorID, pageNum, pageSize)
 }
@@ -311,7 +311,7 @@ func (s *VideoService) GetFeedVideos(ctx context.Context, viewerID int64, scene,
 		return nil, err
 	}
 
-	// 修复前这里会给这一页的每个视频访问量 +1：视频只是出现在列表里，就算被“访问”了一次。
-	// 访问量又是热度分的主要来源，于是越常被列出来的视频越热、越热越常被列出来（s09）。
+	// 列表不加访问量：视频只是出现在列表里，不算被“访问”，访问量由 VideoPlay 埋点计数。
+	// 访问量又是热度分的主要来源，列表也计数的话，越常被列出来的视频越热、越热越常被列出来。
 	return strategy.GetFeed(ctx, viewerID, cursor, limit)
 }

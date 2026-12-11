@@ -82,7 +82,7 @@ func (r *IPResolver) isTrusted(ipStr string) bool {
 	return false
 }
 
-// hostOnly 去掉 "ip:port" 里的端口；原版限流的根因就是把带端口的 RemoteAddr 当成了 key。
+// hostOnly 去掉 "ip:port" 里的端口：限流的 key 不能带端口，否则每个新连接都是一个新 key。
 func hostOnly(remoteAddr string) string {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {

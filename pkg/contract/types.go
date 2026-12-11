@@ -34,7 +34,7 @@ type VideoBaseinfo struct {
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
 	DeletedAt   string `json:"deleted_at"`
-	// PublishedAtMs 发布时间（created_at）的毫秒时间戳，Feed 游标用它，不用上面按秒格式化的字符串（s08）
+	// PublishedAtMs 发布时间（created_at）的毫秒时间戳，Feed 游标用它，不用上面按秒格式化的字符串
 	PublishedAtMs int64 `json:"-"`
 }
 

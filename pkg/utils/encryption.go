@@ -14,12 +14,13 @@ import (
 	"sync"
 )
 
-// 密码哈希的存储格式（s05 修复，修复前是无盐 SHA-256 的 64 位 hex）：
+// 密码哈希的存储格式：
 //
 //	$pbkdf2-sha256$<迭代次数>$<盐 base64>$<派生密钥 base64>
 //
 // 盐和迭代次数都写在哈希里：每个用户的盐不同，彩虹表失效；以后调高迭代次数，
 // 老哈希照样能验证，登录成功时再按新参数重算（VerifyPassword 返回 needsRehash）。
+// 不带格式前缀的 64 位 hex 是早期的无盐 SHA-256，照样能验证，登录时升级。
 const (
 	passwordScheme = "pbkdf2-sha256"
 	// DefaultPasswordIterations 是 OWASP 对 PBKDF2-HMAC-SHA256 的建议值（2023）。

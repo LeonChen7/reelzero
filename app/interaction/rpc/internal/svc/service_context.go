@@ -33,13 +33,13 @@ type ServiceContext struct {
 
 // NewServiceContext 初始化 interaction RPC 服务上下文。
 func NewServiceContext(c config.Config) *ServiceContext {
-	db := dbx.MustOpen(c.DataSource, c.DBPool) // 配好连接池（s04 修复）
+	db := dbx.MustOpen(c.DataSource, c.DBPool) // 配好连接池
 
 	rdb := redis.MustNewRedis(c.AppRedis)
 
 	dalRepo := NewRepositories(db)
 
-	// MySQL 仓储同时是 Redis 数据丢失后的重建来源（s06）
+	// MySQL 仓储同时是 Redis 数据丢失后的重建来源
 	likeCache := cache.NewLikeCountCache(rdb, dalRepo.VideoInteraction)
 
 	// Kafka 生产者：未启用或未配置时传 nil，InteractionService 内部回退到同步更新。

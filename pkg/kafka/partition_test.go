@@ -108,8 +108,8 @@ func (m *mockReader) add(e *Event) {
 }
 
 // Fetch 队列空时轮询等待，模拟真实 reader 的“阻塞到有新消息”。
-// 修复前队列一空就阻塞到 ctx 结束：测试在 Start 之后才逐条 add，拉取 goroutine 一旦追上，
-// 后面加进来的消息就再也取不到了。TestPartition_ConcurrentCommitNoLoss 因此大约三分之一的概率失败（s07）。
+// 不能一空就阻塞到 ctx 结束：测试在 Start 之后才逐条 add，拉取 goroutine 一旦追上，
+// 后面加进来的消息就再也取不到了。
 func (m *mockReader) Fetch(ctx context.Context) (*Event, error) {
 	for {
 		m.mu.Lock()
@@ -266,7 +266,7 @@ func TestPartition_OneMessageFails_NoLoss(t *testing.T) {
 	}
 }
 
-// 两个 worker 几乎同时完成：后算出来的更大的 offset 先提交了，先算出来的小 offset 不能再把位置拉回去（s07）。
+// 两个 worker 几乎同时完成：后算出来的更大的 offset 先提交了，先算出来的小 offset 不能再把位置拉回去。
 func TestCommitCoordinator_CommitNeverGoesBack(t *testing.T) {
 	c := newCommitCoordinator()
 	var sent []int64

@@ -11,7 +11,7 @@ import (
 // secretParams 不允许出现在 URL 上的参数。
 var secretParams = []string{"password", "mfa_code", "mfa_secret"}
 
-// rejectSecretsInQuery 拒绝把密码、MFA 码放在 URL query 里的请求（s05 修复）。
+// rejectSecretsInQuery 拒绝把密码、MFA 码放在 URL query 里的请求。
 //
 // URL 会原样出现在 go-zero 的访问日志、Nginx 日志、Loki、浏览器历史和代理服务器里，
 // 请求体不会。go-zero 的 form 解析两边都认，服务端不拦的话，旧客户端会一直悄悄地把密码写进日志。

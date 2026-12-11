@@ -77,7 +77,7 @@ type StorageProvider interface {
 // ISeenRepo 用户曝光记录访问接口：记录用户已刷到的视频，用于推荐去重。
 // 使用 Redis ZSet 存储，member=video_id，score=曝光时间戳，支持按时间 TTL 淘汰和容量控制。
 type ISeenRepo interface {
-	// SeenAmong 返回 videoIDs 中已被用户曝光过的那些，一次往返（s09）。
+	// SeenAmong 返回 videoIDs 中已被用户曝光过的那些，一次往返。
 	SeenAmong(ctx context.Context, userID int64, videoIDs []int64) (map[int64]bool, error)
 	// MarkSeen 批量标记视频为用户已曝光，同时按保留时长和容量裁剪。
 	MarkSeen(ctx context.Context, userID int64, videoIDs []int64) error

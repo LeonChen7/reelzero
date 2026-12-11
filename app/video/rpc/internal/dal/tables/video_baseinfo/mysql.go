@@ -145,8 +145,8 @@ func GetVideosByCursor(ctx context.Context, db *gorm.DB, publishedAt, videoID in
 		Where("deleted_at IS NULL")
 
 	if publishedAt > 0 || videoID > 0 {
-		// created_at 是 DATETIME，参数必须是时间。修复前直接传毫秒整数：MySQL 把 1796788800000 当成日期去转换，
-		// 转不成合法日期（Warning 1292），比较结果为假，兜底分页的第二页永远是空的（s08）。
+		// created_at 是 DATETIME，参数必须是时间，不能传毫秒整数：MySQL 会把 1796788800000 当成日期去转换，
+		// 转不成合法日期（Warning 1292），比较结果为假，第二页永远是空的。
 		dbQuery = dbQuery.Where("(created_at, video_id) < (?, ?)", time.UnixMilli(publishedAt), videoID)
 	}
 

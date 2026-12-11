@@ -35,7 +35,7 @@ func main() {
 	appLogger.RegisterOTelTraceExtractor()
 	defer appLogger.Close()
 
-	jwtpkg.SetSecureCookies(c.Auth.SecureCookie) // 上了 HTTPS 就在 yaml 里打开（s05 修复）
+	jwtpkg.SetSecureCookies(c.Auth.SecureCookie) // 上了 HTTPS 就在 yaml 里打开
 
 	server := rest.MustNewServer(c.RestConf,
 		token.WithAuth(c.Auth.AccessSecret, c.Auth.PublicPaths))

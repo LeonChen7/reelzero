@@ -5,7 +5,7 @@ Port: 8888
 Auth:
   AccessSecret: "${ACCESS_SECRET}"
   AccessExpire: 3600
-  # 上 HTTPS 之后改成 true，登录 Cookie 只走加密连接（s05）
+  # 上 HTTPS 之后改成 true，登录 Cookie 只走加密连接
   SecureCookie: false
   # 公开接口白名单（免鉴权）；* 匹配任意字符（含 /）。
   # 显式配置为空列表时回退到 middleware/token.DefaultPublicPaths。
@@ -17,7 +17,7 @@ Auth:
     - /videos/popular     # GET 热门视频
     - /videos/search      # GET 搜索视频
 
-# 按真实客户端 IP 限流（s02 修复）
+# 按真实客户端 IP 限流
 RateLimit:
   Quota: 100
   PeriodSeconds: 1

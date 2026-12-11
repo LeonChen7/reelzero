@@ -36,7 +36,7 @@ func TestSeenAmong(t *testing.T) {
 	}
 }
 
-// L-s09-dry：修复前曝光记录只增不减、永不过期。现在每次写入都按容量裁剪，并给 key 设上过期时间。
+// 曝光记录每次写入都按容量裁剪，并给 key 设上过期时间。
 func TestMarkSeenTrimsAndExpires(t *testing.T) {
 	repo, mr := newSeenRepo(t)
 	repo.SetLimits(time.Hour, 10)

@@ -80,7 +80,7 @@ func HandleDaoError(err error, context string) error {
 	if isCodeError(err) {
 		return err
 	}
-	// 来自下游 RPC 的业务错误：还原业务码（修复前一律变成“系统繁忙”）
+	// 来自下游 RPC 的业务错误：还原业务码
 	if codeErr, ok := FromRPCError(err); ok {
 		return codeErr
 	}

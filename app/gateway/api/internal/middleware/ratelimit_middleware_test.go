@@ -35,7 +35,7 @@ func countOK(h http.HandlerFunc, n int, addr func(i int) (string, string)) int {
 	return ok
 }
 
-// 原版的根因：每个新连接（新端口）都是一个新 key。修复后同一 IP 换端口也共享额度。
+// 同一 IP 换端口（新连接）也共享额度。
 func TestRateLimitSameIPDifferentPortsShareQuota(t *testing.T) {
 	m := NewRateLimitMiddleware(RateLimitOptions{Quota: 10, PeriodSeconds: 60})
 	h := m.Handle(okHandler)

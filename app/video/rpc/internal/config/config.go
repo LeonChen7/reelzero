@@ -12,7 +12,7 @@ import (
 type Config struct {
 	zrpc.RpcServerConf
 	DataSource string `json:"DataSource"`
-	// DBPool 数据库连接池，可省略（s04 修复）
+	// DBPool 数据库连接池，可省略
 	DBPool dbx.PoolConf `json:",optional"`
 
 	// AppRedis 应用 Redis，用于 Feed 候选池（feed:global ZSet）与热度排序（hot:videos ZSet）。
@@ -69,7 +69,7 @@ type KafkaConfig struct {
 	VisitTopic string `json:"VisitTopic"`
 	// TrackingTopic 埋点事件 topic（由 Gateway 发送，本服务消费）。
 	TrackingTopic string `json:"TrackingTopic"`
-	// FollowTopic 关注 / 取关事件 topic（由 Gateway 发送，本服务消费后修正收件箱）；为空时用默认值（s08）。
+	// FollowTopic 关注 / 取关事件 topic（由 Gateway 发送，本服务消费后修正收件箱）；为空时用默认值。
 	FollowTopic string `json:",optional"`
 	// GroupID 消费组 ID。
 	GroupID string `json:"GroupID"`
@@ -98,6 +98,6 @@ type HotConfig struct {
 	Window time.Duration `json:"Window"`
 	// KeepTopN 热度榜保留的最大视频数，超出部分会被裁剪。
 	KeepTopN int `json:"KeepTopN"`
-	// RefreshInterval 按当前时间重算榜上热度分的间隔，为空时用 10 分钟（s09）。
+	// RefreshInterval 按当前时间重算榜上热度分的间隔，为空时用 10 分钟。
 	RefreshInterval time.Duration `json:",optional"`
 }

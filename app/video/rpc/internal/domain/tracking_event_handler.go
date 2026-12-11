@@ -131,7 +131,7 @@ func (h *TrackingEventHandler) handlePlay(ctx context.Context, e *event.PlayEven
 	if e.VideoID <= 0 {
 		return nil
 	}
-	// 真正开始播放才算一次访问，访问量变化后顺带重算热度分（s09）。
+	// 真正开始播放才算一次访问，访问量变化后顺带重算热度分。
 	// 这里已经在 Kafka 消费者里了，直接写库，不用再发一次访问事件。
 	if h.videoService != nil {
 		if err := h.videoService.IncreaseVideoVisitCount(ctx, e.VideoID, 1); err != nil {

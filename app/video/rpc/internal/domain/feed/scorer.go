@@ -60,7 +60,7 @@ func (s *Scorer) Score(video types.VideoBaseinfo, popular types.VideoPopular, fo
 }
 
 // recencyScore 计算时效分，越新越高，范围 0~10000。
-// 优先用毫秒发布时间（s08 起从 MySQL 带出来）；没有时才解析按秒格式化的字符串。
+// 优先用毫秒发布时间；没有时才解析按秒格式化的字符串。
 func (s *Scorer) recencyScore(video types.VideoBaseinfo, now time.Time) float64 {
 	publishedAt := video.PublishedAtMs
 	if publishedAt <= 0 {

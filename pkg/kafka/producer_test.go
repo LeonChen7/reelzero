@@ -8,7 +8,7 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
-// L-s07-completion：异步写的失败只能从 Completion 回调拿到。修复前没设 Completion，Errors() 永远是空的。
+// 异步写的失败只能从 Completion 回调拿到。
 func TestProducerReportsAsyncFailures(t *testing.T) {
 	p := NewProducerWithConfig(ProducerConfig{Brokers: []string{"127.0.0.1:1"}, Topic: "t", Async: true})
 	if p.writer.Completion == nil {

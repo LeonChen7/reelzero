@@ -64,9 +64,9 @@ func TestHandleErrorWithRawRPCError(t *testing.T) {
 	}
 }
 
-// 修复前的行为：没有拦截器、CodeError 也没实现 GRPCStatus() 时，业务码在 gRPC 边界上丢失
+// 没有拦截器、CodeError 也没实现 GRPCStatus() 时，业务码在 gRPC 边界上丢失
 func TestWithoutFixBusinessCodeIsLost(t *testing.T) {
-	plain := errors.New("Code: 1002, Msg: 用户名或密码错误") // 和修复前 CodeError.Error() 的输出一样
+	plain := errors.New("Code: 1002, Msg: 用户名或密码错误") // 一个没实现 GRPCStatus() 的错误
 	if c := status.Code(status.Convert(plain).Err()); c != codes.Unknown {
 		t.Fatalf("got %v, want Unknown", c)
 	}

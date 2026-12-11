@@ -34,11 +34,10 @@ func (s *TimelineStrategy) Name() string {
 // GetFeed 读取时间线 Feed 一页。
 //
 // 游标是 (发布时间毫秒, video_id)，Redis 和 MySQL 用同一个比较 (score, id) < (cursor)，
-// 所以从候选池翻到 MySQL 时首尾相接，不重复也不遗漏（s08）。
+// 所以从候选池翻到 MySQL 时首尾相接，不重复也不遗漏。
 //
-// 修复前登录用户还会合并自己的收件箱。收件箱里的视频在 7 天内都已经在候选池里，合并不增加任何内容；
-// 超过 7 天后候选池翻完了、收件箱还有，这几页就只剩关注的人的旧视频，接着 MySQL 又从收件箱的末尾开始，
-// 中间别人发的视频被整段跳过。时间线本来就是全站的，不需要收件箱。
+// 时间线是全站的，不合并登录用户的收件箱：收件箱里的视频 7 天内都已经在候选池里；
+// 超过 7 天后合并进来，会让几页只剩关注的人的旧视频，接着 MySQL 又从收件箱的末尾开始，中间别人的视频被整段跳过。
 func (s *TimelineStrategy) GetFeed(ctx context.Context, viewerID int64, cursor string, limit int32) (*Result, error) {
 	parsedCursor, err := DecodeTimelineCursor(cursor)
 	if err != nil {

@@ -43,7 +43,7 @@ func (l *SubscribeLogic) Subscribe(req *types.SubscribeRequest) (resp *types.Sub
 	if err != nil {
 		return nil, xerr.HandleDaoError(err, "Subscribe.Subscribe")
 	}
-	// 把对方最近的视频补进我的关注流（s08）
+	// 把对方最近的视频补进我的关注流
 	l.svcCtx.SyncFollowInbox(l.ctx, followerID, req.ToUserID, true)
 
 	return &types.SubscribeResponse{

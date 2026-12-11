@@ -53,7 +53,7 @@ func (l *CommentVideoLogic) CommentVideo(req *types.CommentVideoRequest) (resp *
 	// 评论成功后触发热度分重算（Kafka 事件解耦）。
 	l.svcCtx.TriggerHotScoreRecalc(l.ctx, req.VideoId)
 
-	// 评论通知交给后台任务（s07）。内容按字符截断，去重键用评论 ID：同一个人的每条评论各发一条通知
+	// 评论通知交给后台任务。内容按字符截断，去重键用评论 ID：同一个人的每条评论各发一条通知
 	communication.NotifyInteraction(l.ctx, l.svcCtx, communication.Notice{
 		SenderID: userID, VideoID: req.VideoId, Type: "COMMENT",
 		Title: "收到评论", Content: "有人评论了你的视频：" + communication.Excerpt(commentText, 50),

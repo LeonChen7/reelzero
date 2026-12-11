@@ -65,7 +65,7 @@ func (k *KafkaReader) Fetch(ctx context.Context) (*Event, error) {
 
 	var event Event
 	if err := json.Unmarshal(m.Value, &event); err != nil {
-		// 带上消息的位置返回：调用方需要知道是哪个 offset 坏了，才能跳过它并继续提交（s07）
+		// 带上消息的位置返回：调用方需要知道是哪个 offset 坏了，才能跳过它并继续提交
 		return nil, &DecodeError{
 			Msg: &Message{Topic: m.Topic, Partition: m.Partition, Offset: m.Offset, Key: m.Key},
 			Err: err,

@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	// FollowInboxType 关注关系变化后修正收件箱的事件类型（s08）。
+	// FollowInboxType 关注关系变化后修正收件箱的事件类型。
 	FollowInboxType = "FollowInbox"
 	// DefaultFollowInboxTopic 默认 topic。
 	DefaultFollowInboxTopic = "video-follow-inbox"

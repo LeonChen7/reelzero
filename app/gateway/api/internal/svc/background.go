@@ -8,7 +8,7 @@ import (
 	"github.com/zeromicro/go-zero/core/logx"
 )
 
-// BackgroundTasks 执行“请求返回之后再做”的事：固定数量的 worker 加一个有界队列（s07）。
+// BackgroundTasks 执行“请求返回之后再做”的事：固定数量的 worker 加一个有界队列。
 //
 // 为什么不直接 go func()：每个请求起一个 goroutine 就没有上限，下游一慢，goroutine 和它们持有的内存
 // 会跟着请求量无限堆积，最后拖垮网关。这里最多同时跑 workers 个任务，最多排队 queueSize 个，

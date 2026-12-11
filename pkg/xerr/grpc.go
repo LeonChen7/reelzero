@@ -17,8 +17,7 @@ const maxStandardGRPCCode = codes.Unauthenticated
 // GRPCStatus 让 CodeError 穿过 gRPC 时保留业务码。
 //
 // grpc-go 在服务端把 handler 返回的 error 转成状态码时，会先看它（或它包着的错误）
-// 有没有实现 GRPCStatus()。修复前 CodeError 没实现，于是一律变成 codes.Unknown，
-// 网关拿到后认不出来，全部变成 1001「系统繁忙」。
+// 有没有实现 GRPCStatus()；没实现就一律变成 codes.Unknown，网关认不出业务码。
 //
 //   - 系统错误（ServerBusy）映射成 codes.Internal：go-zero 的熔断器会把它算作失败；
 //   - 业务错误（参数错误、未授权等）直接用业务码当状态码：熔断器视为“正常”，不会误熔断。

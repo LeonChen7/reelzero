@@ -76,13 +76,13 @@ func (l *PublishVideoLogic) PublishVideo(req *types.PublishVideoRequest) (resp *
 		Description: req.Description,
 		VideoData:   videoBytes,
 		Filename:    filename,
-	}, zrpc.WithCallTimeout(publishRPCTimeout)) // 客户端默认 2s 超时，大文件根本传不完（s03 修复）
+	}, zrpc.WithCallTimeout(publishRPCTimeout)) // 客户端默认 2s 超时，大文件根本传不完
 	if err != nil {
 		return nil, xerr.HandleDaoError(err, "PublishVideo.CreateVideo")
 	}
 
-	// 关注流扇出交给后台（s08）：拉取作者粉丝 → 调 video.rpc.FeedFanout 写 feed:inbox:{uid}。
-	// 修复前在请求里同步做，发布接口要多等最多 10 秒；扇出和“视频发布成功”无关，不该让用户等。
+	// 关注流扇出交给后台：拉取作者粉丝 → 调 video.rpc.FeedFanout 写 feed:inbox:{uid}。
+	// 扇出可能要好几秒，和“视频发布成功”无关，不让用户等。
 	if rpcResp.VideoId > 0 {
 		videoID, publishedAt := rpcResp.VideoId, rpcResp.PublishedAt
 		if !l.svcCtx.Fanout.Submit(l.ctx, "fanout", func(ctx context.Context) {

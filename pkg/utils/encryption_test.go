@@ -48,7 +48,7 @@ func TestSamePasswordDifferentHashes(t *testing.T) {
 	if legacyHash("123456") != legacyHash("123456") {
 		t.Fatal("unreachable")
 	}
-	t.Logf("修复前 123456 永远存成 %s", legacyHash("123456"))
+	t.Logf("旧格式（无盐 SHA-256）里 123456 永远存成 %s", legacyHash("123456"))
 }
 
 func TestLegacyHashVerifiesAndAsksForRehash(t *testing.T) {

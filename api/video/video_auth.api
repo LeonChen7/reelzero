@@ -5,7 +5,7 @@ import "./video.api"
 // 视频模块（需登录）：发布
 // 类型定义复用 ./video.api
 // 上传接口单独放宽：go-zero 默认 MaxBytes=1MB、Timeout=3s，
-// 不放宽的话任何超过 1MB 的视频都会在中间件链里直接 413（s02 修复）
+// 不放宽的话任何超过 1MB 的视频都会在中间件链里直接 413
 @server(
   group: video
   middleware: RateLimit

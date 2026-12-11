@@ -39,10 +39,9 @@ type RateLimitOptions struct {
 
 // RateLimitMiddleware 按真实客户端 IP 限流。
 //
-// 修复前的问题（见学习站 s02）：
-//  1. key 用的是 r.RemoteAddr，带端口，等于按 TCP 连接限流，换个连接就绕过去了；
-//  2. 放在 Nginx 后面时，RemoteAddr 是 Nginx 的上游连接，限流完全失效或误伤所有人；
-//  3. 计数只在进程内，网关扩到 N 个副本，实际额度变成 N 倍。
+//  1. key 是 IP，不带端口：带端口等于按 TCP 连接限流，换个连接就绕过去了；
+//  2. 放在 Nginx 后面时 RemoteAddr 是 Nginx，真实 IP 由 IPResolver 从受信任代理的请求头里取；
+//  3. 配了 Store 时用 Redis 计数，多个网关副本共享额度，否则 N 个副本的实际额度是 N 倍。
 type RateLimitMiddleware struct {
 	quota    int
 	period   int

@@ -14,7 +14,7 @@ import (
 // 支持事件：
 //   - HotScoreRecalc：重新计算视频热度分（来自 Gateway 点赞/收藏/评论）。
 //   - VideoVisit：累加访问量并刷新热度分（来自本服务查询路径）。
-//   - FollowInbox：关注 / 取关后修正关注者的收件箱（来自 Gateway，s08）。
+//   - FollowInbox：关注 / 取关后修正关注者的收件箱（来自 Gateway）。
 type HotScoreEventHandler struct {
 	videoService *VideoService
 }

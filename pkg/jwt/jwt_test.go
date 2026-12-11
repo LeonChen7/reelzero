@@ -2,7 +2,7 @@ package token
 
 import "testing"
 
-// 修复前 claims 只有 user_id、token_type 和秒级时间戳：同一用户同一秒签两次，得到的是同一个字符串。
+// claims 只有 user_id、token_type 和秒级时间戳的话，同一用户同一秒签两次会得到同一个字符串：
 // 两台设备同一秒登录，Redis 里只有一个 refresh_token:<token> key，一台刷新就把另一台踢掉。
 func TestTokensIssuedInTheSameSecondDiffer(t *testing.T) {
 	a, err := GenerateRefreshToken("secret", "42")

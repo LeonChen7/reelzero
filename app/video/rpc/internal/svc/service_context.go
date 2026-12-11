@@ -36,7 +36,7 @@ type ServiceContext struct {
 
 // NewServiceContext 初始化 video RPC 服务上下文。
 func NewServiceContext(c config.Config) *ServiceContext {
-	db := dbx.MustOpen(c.DataSource, c.DBPool) // 配好连接池（s04 修复）
+	db := dbx.MustOpen(c.DataSource, c.DBPool) // 配好连接池
 
 	// 初始化应用 Redis（Feed 候选池 feed:global）
 	rdb := redis.MustNewRedis(c.AppRedis)
@@ -58,7 +58,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 
 	hotCalculator := newHotScoreCalculator(c.Hot)
 	recommendConfig := newRecommendConfig(c.Recommend)
-	// 配置里的曝光保留时长和容量，修复前没有任何地方读（s09）
+	// 配置里的曝光保留时长和容量
 	dalRepo.FeedSeen.SetLimits(c.Recommend.SeenTTL, c.Recommend.SeenMaxSize)
 	videoService := videodomain.NewVideoService(dalRepo.Video, dalRepo.VideoStat, dalRepo.VideoQoS, storageAdapter, dalRepo.Feed, dalRepo.FeedSeen, hotCalculator, visitProducer, recommendConfig)
 	playbackQoSService := videodomain.NewPlaybackQoSService(dalRepo.PlaybackQoS)
@@ -83,7 +83,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		if c.Hot.KeepTopN > 0 {
 			cleanerOpts = append(cleanerOpts, worker.WithKeepTopN(c.Hot.KeepTopN))
 		}
-		// 定时按当前时间重算热度分，让没人互动的视频也随时间衰减（s09）
+		// 定时按当前时间重算热度分，让没人互动的视频也随时间衰减
 		refreshEvery := c.Hot.RefreshInterval
 		if refreshEvery <= 0 {
 			refreshEvery = 10 * time.Minute
@@ -199,7 +199,7 @@ func consumerTopics(c config.Config) []appkafka.ConsumerTopicConfig {
 			{Topic: event.DefaultVideoVisitTopic},
 		}
 	}
-	// 关注 / 取关事件，用来修正收件箱（s08）
+	// 关注 / 取关事件，用来修正收件箱
 	follow := c.Kafka.FollowTopic
 	if follow == "" {
 		follow = event.DefaultFollowInboxTopic

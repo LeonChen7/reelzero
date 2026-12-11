@@ -47,7 +47,7 @@ func (r *VideoBaseinfoRepo) CreateVideo(ctx context.Context, video *videobasetab
 	return nil
 }
 
-// createdAt 由调用方给出：Redis 里的 Feed 索引用同一个时间做 score，MySQL 兜底分页才能和它首尾相接（s08）。
+// createdAt 由调用方给出：Redis 里的 Feed 索引用同一个时间做 score，MySQL 兜底分页才能和它首尾相接。
 func (r *VideoBaseinfoRepo) CreateVideoFromParams(ctx context.Context, videoID, authorID int64, videoObjectKey, coverObjectKey, title, description string, createdAt time.Time) error {
 	video := &videobasetable.VideoBaseinfo{
 		VideoID:        videoID,

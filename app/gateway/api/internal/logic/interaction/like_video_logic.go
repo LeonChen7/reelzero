@@ -48,7 +48,7 @@ func (l *LikeVideoLogic) LikeVideo(req *types.LikeVideoRequest) (resp *types.Lik
 	// 互动成功后触发热度分重算（Kafka 事件解耦）。
 	l.svcCtx.TriggerHotScoreRecalc(l.ctx, req.VideoId)
 
-	// 点赞通知交给后台任务，不等它完成（s07）
+	// 点赞通知交给后台任务，不等它完成
 	communication.NotifyInteraction(l.ctx, l.svcCtx, communication.Notice{
 		SenderID: userID, VideoID: req.VideoId, Type: "LIKE",
 		Title: "收到点赞", Content: "有人点赞了你的视频",

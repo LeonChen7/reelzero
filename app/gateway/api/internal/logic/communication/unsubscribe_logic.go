@@ -43,7 +43,7 @@ func (l *UnsubscribeLogic) Unsubscribe(req *types.UnsubscribeRequest) (resp *typ
 	if err != nil {
 		return nil, xerr.HandleDaoError(err, "Unsubscribe.Subscribe")
 	}
-	// 把对方的视频从我的关注流里删掉（s08）
+	// 把对方的视频从我的关注流里删掉
 	l.svcCtx.SyncFollowInbox(l.ctx, followerID, req.ToUserID, false)
 
 	return &types.UnsubscribeResponse{

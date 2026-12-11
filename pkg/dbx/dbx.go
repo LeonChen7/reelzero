@@ -51,9 +51,8 @@ func (c PoolConf) WithDefaults() PoolConf {
 
 // MustOpen 打开 MySQL 并配置连接池，失败直接退出进程（启动阶段）。
 //
-// 修复前四个服务都是 gorm.Open(mysql.Open(dsn), &gorm.Config{}) 后什么都不配，
-// database/sql 的默认值是：最大连接数不限、最多只保留 2 个空闲连接、连接永不过期。
-// 压测时并发一上来，每个请求都可能新建连接，用完又因为空闲池只有 2 个被关掉，
+// 不能用 database/sql 的默认值：最大连接数不限、最多只保留 2 个空闲连接、连接永不过期。
+// 并发一上来，每个请求都可能新建连接，用完又因为空闲池只有 2 个被关掉，
 // 很快就撞上 MySQL 的 "Too many connections"。
 func MustOpen(dsn string, pool PoolConf) *gorm.DB {
 	db, err := gorm.Open(mysqldriver.Open(dsn), &gorm.Config{})

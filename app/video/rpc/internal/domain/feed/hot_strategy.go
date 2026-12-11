@@ -127,7 +127,7 @@ func (s *HotStrategy) fetchPopulars(ctx context.Context, cursorScore, cursorVide
 func (s *HotStrategy) filterIndexes(indexes []types.FeedIndex, cursorScore, cursorVideoID int64, limit int32) []types.FeedIndex {
 	filtered := make([]types.FeedIndex, 0, len(indexes))
 	for _, idx := range indexes {
-		// 第一页看 video_id 是否为 0：热度分本身可以是 0，用它判断会把“热度为 0 的那一页”当成第一页（s08）
+		// 第一页看 video_id 是否为 0：热度分本身可以是 0，用它判断会把“热度为 0 的那一页”当成第一页
 		if cursorVideoID == 0 || idx.Score < cursorScore || (idx.Score == cursorScore && idx.VideoID < cursorVideoID) {
 			filtered = append(filtered, idx)
 			if len(filtered) >= int(limit) {

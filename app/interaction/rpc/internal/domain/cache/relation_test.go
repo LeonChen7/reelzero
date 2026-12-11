@@ -38,8 +38,8 @@ func newCache(t *testing.T, src Source) (*LikeCountCache, *miniredis.Miniredis) 
 	return NewLikeCountCache(rdb, src), mr
 }
 
-// 修复前 Lua 里写的是 ZADD user:like:videos:<uid> <score> <user_id>：
-// “我的点赞”列表里永远只有一个成员，就是自己的 user_id，网关拿它当 video_id 去查，结果是空列表。
+// 用户的点赞列表里存的必须是 video_id：存成 user_id 的话，“我的点赞”永远只有自己一个成员，
+// 网关拿它当 video_id 去查，结果是空列表。
 func TestLikeListStoresVideoIDs(t *testing.T) {
 	c, mr := newCache(t, &fakeSource{})
 	ctx := context.Background()
@@ -64,7 +64,7 @@ func TestLikeListStoresVideoIDs(t *testing.T) {
 }
 
 // 关系集合不在 Redis 里（过期、被淘汰、Redis 重启）时，先从 MySQL 重建，再处理这次点赞。
-// 修复前直接在空集合上 SADD，集合里只剩这一个人，syncer 随后把 MySQL 里其他人的点赞全删了。
+// 直接在空集合上 SADD 的话，集合里只剩这一个人，syncer 随后会把 MySQL 里其他人的点赞删掉。
 func TestLikeRebuildsMissingUsersFromSource(t *testing.T) {
 	src := &fakeSource{likers: map[int64][]int64{5: {10, 11, 12}}}
 	c, mr := newCache(t, src)

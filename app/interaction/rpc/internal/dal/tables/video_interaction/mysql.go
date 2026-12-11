@@ -128,7 +128,7 @@ func GetFavoritedVideoIDsByUserID(ctx context.Context, db *gorm.DB, userID int64
 	return GetVideoIDsByUserIDAndAction(ctx, db, userID, ActionTypeFavorite, pageNumber, pageSize)
 }
 
-// CountInteractions 统计某视频某类交互的条数。s06 起计数以 MySQL 为准，syncer 落库后用它对齐 Redis。
+// CountInteractions 统计某视频某类交互的条数。计数以 MySQL 为准，syncer 落库后用它对齐 Redis。
 func CountInteractions(ctx context.Context, db *gorm.DB, videoID int64, actionType int32) (int64, error) {
 	var n int64
 	if err := db.WithContext(ctx).Model(&VideoInteraction{}).
@@ -212,7 +212,7 @@ func batchAddInteractions(ctx context.Context, db *gorm.DB, videoID int64, actio
 		})
 	}
 
-	// MySQL 用 INSERT IGNORE，SQLite 用 ON CONFLICT DO NOTHING（s06：原来写死 INSERT IGNORE，SQLite 测不了）
+	// MySQL 用 INSERT IGNORE，SQLite（单元测试）用 ON CONFLICT DO NOTHING
 	return db.WithContext(ctx).
 		Clauses(likeConflictClause(db)).
 		CreateInBatches(records, 500).Error

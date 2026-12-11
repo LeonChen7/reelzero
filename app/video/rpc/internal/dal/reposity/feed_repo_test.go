@@ -65,7 +65,7 @@ func pageAll(t *testing.T, fetch func(beforeMs, beforeID int64) []types.FeedInde
 	return nil
 }
 
-// L-s08-cursor：修复前取的是比游标更新的视频，第二页又是第一页，翻不到底。
+// 游标翻页要取比游标更旧的视频，一页页翻到底，不重复。
 func TestInboxPagingReturnsEveryVideoOnceInOrder(t *testing.T) {
 	repo, _ := newFeedRepo(t)
 	ctx := context.Background()
@@ -114,7 +114,7 @@ func TestGlobalPoolPaging(t *testing.T) {
 	}
 }
 
-// 修复前热门榜的 Redis 查询上下界传反了，永远是空的。热度分也有同分的情况。
+// 热门榜的 Redis 查询要能翻页（注意 ZREVRANGEBYSCORE 的上下界）。热度分也有同分的情况。
 func TestHotVideosFirstPageAndTies(t *testing.T) {
 	repo, _ := newFeedRepo(t)
 	ctx := context.Background()
@@ -169,7 +169,7 @@ func TestInboxKeepsOnlyNewest(t *testing.T) {
 	}
 }
 
-// 关注时回填、取关时清理（L-s08-follow-gap）
+// 关注时回填、取关时清理
 func TestInboxBackfillAndRemove(t *testing.T) {
 	repo, _ := newFeedRepo(t)
 	ctx := context.Background()
@@ -213,7 +213,7 @@ func idsOf(xs []types.FeedIndex) []int64 {
 	return out
 }
 
-// L-s09-hot-trim：修复前删的是 rank keepTopN 到末尾（rank 按分数升序），也就是热度最高的那些。
+// 裁剪要删热度最低的（rank 按分数升序），留下热度最高的 keepTopN 个。
 func TestCleanupKeepsTheHottest(t *testing.T) {
 	repo, mr := newFeedRepo(t)
 	ctx := context.Background()

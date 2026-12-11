@@ -16,7 +16,7 @@ const (
 )
 
 // LikeCountSyncer 后台定时器：把请求路径记录在 Redis 里的点赞/收藏变更批量写进 MySQL，再用 MySQL 的统计结果校正计数缓存。
-// MySQL 是事实来源，Redis 是写缓冲加读缓存（s06 之前反过来，见 syncVideo 的注释）。
+// MySQL 是事实来源，Redis 是写缓冲加读缓存（见 syncVideo 的注释）。
 type LikeCountSyncer struct {
 	cache           *cache.LikeCountCache
 	interactionRepo domain.IVideoInteractionRepo
@@ -146,9 +146,9 @@ func (s *LikeCountSyncer) kinds() []kind {
 
 // syncVideo 把一个视频的待落库变更写进 MySQL，再以 MySQL 为准对齐计数。
 //
-// 修复前是“读出整个 Redis 集合和整个 MySQL 集合，Redis 有 MySQL 没有就插，MySQL 有 Redis 没有就删”。
-// 这等于把 Redis 当成事实来源：Redis 里的集合一旦过期或丢失，MySQL 里的历史点赞会被当成“多出来的”全部删掉。
-// 现在只回放请求路径记录下来的变更（谁点了、谁取消了），没有记录的关系一律不动（s06）。
+// 只回放请求路径记录下来的变更（谁点了、谁取消了），没有记录的关系一律不动。
+// 不能拿整个 Redis 集合和 MySQL 做差集再增删：那等于把 Redis 当成事实来源，
+// Redis 里的集合一旦过期或丢失，MySQL 里的历史点赞会被当成“多出来的”全部删掉。
 func (s *LikeCountSyncer) syncVideo(ctx context.Context, k kind, videoID int64) error {
 	adds, removes, err := s.cache.TakePendingOps(ctx, k.rel, videoID)
 	if err != nil {

@@ -382,7 +382,7 @@ func TestApplyLikeEvent_MissingStatRow(t *testing.T) {
 	testutil.AssertEqual(t, stat.LikeCount, int64(1))
 }
 
-// s06：syncer 落库用的批量插入要幂等。修复前写死 INSERT IGNORE（MySQL 方言），在 SQLite 上是语法错误，这条路径从来没被测过。
+// syncer 落库用的批量插入要幂等，并且在 SQLite 上也能跑（INSERT IGNORE 是 MySQL 方言）。
 func TestBatchAddInteractions_Idempotent(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -405,7 +405,7 @@ func TestBatchAddInteractions_Idempotent(t *testing.T) {
 	testutil.AssertEqual(t, n, int64(0))
 }
 
-// s06：Redis 里的“我的点赞”列表丢了以后，从这里重建，新的在前。
+// Redis 里的“我的点赞”列表丢了以后，从这里重建，新的在前。
 func TestRecentVideoIDsByUser_NewestFirst(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	ctx := context.Background()

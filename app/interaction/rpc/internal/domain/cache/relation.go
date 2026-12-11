@@ -13,9 +13,8 @@ import (
 
 // Source 是 Redis 里的关系数据丢失后，用来重建的事实来源：MySQL。由 dal 的 VideoInteractionRepo 实现。
 //
-// s06 之前 Redis 被当成事实来源：关系集合带 30 天 TTL，syncer 拿整个 Redis 集合去覆盖 MySQL。
-// key 一过期（或者被淘汰、Redis 重启丢数据），下一次点赞就会把这个视频在 MySQL 里的历史点赞删光。
-// 现在反过来：MySQL 是事实来源，Redis 里的集合只是缓存，缺了就从这里重建。
+// MySQL 是事实来源，Redis 里的集合只是缓存，缺了就从这里重建。反过来不行：集合带 30 天 TTL，
+// key 一过期（或者被淘汰、Redis 重启丢数据），拿 Redis 去覆盖 MySQL 会把历史点赞删光。
 type Source interface {
 	GetLikeUserIDsByVideoID(ctx context.Context, videoID int64) ([]int64, error)
 	GetFavoriteUserIDsByVideoID(ctx context.Context, videoID int64) ([]int64, error)
@@ -24,7 +23,7 @@ type Source interface {
 }
 
 // Relation 描述一种“用户—视频”关系（点赞或收藏）在 Redis 里用到的全部 key，以及重建时去 MySQL 查什么。
-// 点赞和收藏的逻辑完全一样，修复前是两份几乎逐行相同的代码，现在共用一份。
+// 点赞和收藏的逻辑完全一样，共用一份。
 type Relation struct {
 	name             string
 	usersKeyFmt      string
@@ -82,7 +81,7 @@ const (
 //	KEYS[1]=视频的用户集合 KEYS[2]=用户的视频列表 KEYS[3]=计数 hash KEYS[4]=脏集合 KEYS[5]=待落库变更
 //	ARGV[1]=user_id ARGV[2]=score(毫秒) ARGV[3]=video_id ARGV[4]=TTL ARGV[5]/ARGV[6]=是否检查 KEYS[1]/KEYS[2] 存在
 //
-// 修复前 ZADD 写的是 ARGV[1]（user_id），用户的“我的点赞”列表里存的是自己的 ID（s06）。
+// 注意用户的视频列表里存的是 ARGV[3]（video_id），不是 user_id。
 const addScript = `
 if ARGV[5] == '1' and redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
 if ARGV[6] == '1' and redis.call('EXISTS', KEYS[2]) == 0 then return -2 end
@@ -383,7 +382,7 @@ func (c *LikeCountCache) MarkDirty(ctx context.Context, rel Relation, videoID in
 }
 
 // PeekDirtyVideos 随机取最多 batch 个脏视频，但不移除：处理成功之后由 FinishSync 移除。
-// 修复前是 SRANDMEMBER 之后立刻 SREM，进程在落库前崩溃，这些视频的脏标记就丢了（s06）。
+// 不能取出来就 SREM：进程在落库前崩溃，这些视频的脏标记就丢了。
 func (c *LikeCountCache) PeekDirtyVideos(ctx context.Context, rel Relation, batch int) ([]int64, error) {
 	if batch <= 0 {
 		batch = 100

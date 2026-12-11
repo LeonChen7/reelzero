@@ -12,7 +12,7 @@ import (
 // HotScoreCleaner 定期维护热门榜。
 // 1. 删除超过滑动窗口未活跃的视频；
 // 2. 裁剪热度榜，只保留 Top keepTopN；
-// 3. 每隔 refreshInterval 按当前时间重算榜上视频的热度分，让没有新互动的视频也能随时间衰减（s09）。
+// 3. 每隔 refreshInterval 按当前时间重算榜上视频的热度分，让没有新互动的视频也能随时间衰减。
 type HotScoreCleaner struct {
 	feedRepo        domain.IFeedRepo
 	interval        time.Duration
