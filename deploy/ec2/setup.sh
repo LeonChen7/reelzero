@@ -44,6 +44,12 @@ step "packages"
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 nginx ffmpeg git make curl ca-certificates >/dev/null
 sudo systemctl enable --now docker >/dev/null
+# compose.ec2.yml 用 !override 把端口改成只监听本机，Docker Compose 2.24.4 才支持
+cv="$(sudo docker compose version --short 2>/dev/null | sed 's/^v//')"
+if [[ "$(printf '%s\n' 2.24.4 "$cv" | sort -V | head -1)" != 2.24.4 ]]; then
+  echo "  docker compose $cv is too old (need >= 2.24.4 for !override); use Ubuntu 24.04 or install compose from Docker's apt repo" >&2
+  exit 1
+fi
 
 GO_VERSION="$(sed -n 's/^go \([0-9.]*\).*/\1/p' "$APP_DIR/go.mod")"
 if ! /usr/local/go/bin/go version 2>/dev/null | grep -q "go$GO_VERSION "; then
@@ -152,15 +158,27 @@ sudo systemctl reload nginx
 step "health check"
 sleep 6
 ok=1
+# 每个服务的 /healthz 在 DevServer 上（只监听本机）。进程在跑不等于能用：
+# 端口没起来、启动时 log.Fatal 了（比如密钥检查没过），systemd 在 Restart 的间隙里也可能显示 active
+declare -A DEVPORT=([gateway]=6060 [user-rpc]=6061 [video-rpc]=6062 [interaction-rpc]=6063 [communication-rpc]=6064)
 for svc in user-rpc video-rpc interaction-rpc communication-rpc gateway; do
-  if systemctl is-active -q "reelzero@$svc"; then echo "  $svc: running"; else echo "  $svc: NOT running"; ok=0; fi
+  if systemctl is-active -q "reelzero@$svc" && curl -fsS -o /dev/null "http://127.0.0.1:${DEVPORT[$svc]}/healthz"; then
+    echo "  $svc: healthy"
+  else
+    echo "  $svc: NOT healthy"; ok=0
+  fi
 done
 systemctl is-active -q reelzero-web && echo "  web: running" || { echo "  web: NOT running"; ok=0; }
-code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1/api/feed-items?scene=timeline&limit=1" || true)
-echo "  GET /api/feed-items via nginx: HTTP $code"
+# 公开接口应该是 200（Nginx → 网关 → video.rpc → MySQL 整条路通了），
+# 需要登录的接口应该是 401（鉴权在工作）
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1/api/videos/popular?page_num=1&page_size=1" || true)
+echo "  GET /api/videos/popular via nginx: HTTP $code (want 200)"
+auth=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1/api/feed-items?scene=timeline&limit=1" || true)
+echo "  GET /api/feed-items without login: HTTP $auth (want 401)"
+[[ $code == 200 && $auth == 401 ]] || ok=0
 TOKEN=$(curl -s -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token || true)
 IP=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4 || true)
-if [[ $ok == 1 && $code == 200 ]]; then
+if [[ $ok == 1 ]]; then
   echo; echo "reelzero is up: http://${IP:-<public-ip>}/"
   echo "next: bash deploy/ec2/ingest-open-movies.sh   (real videos into S3 through the API)"
 else

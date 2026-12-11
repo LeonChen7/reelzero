@@ -43,3 +43,9 @@ temp/
 Thumbs.db
 
 /bin
+
+# ---不该进构建上下文的---
+# 前端单独构建，node_modules 几百 MB；logs/ 是本机日志，不能进镜像
+/frontend
+/logs
+/loadtest

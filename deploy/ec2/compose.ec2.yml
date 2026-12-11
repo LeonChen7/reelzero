@@ -1,11 +1,24 @@
 # Overrides for a single small EC2 host (4 GB RAM), used together with
 # deploy/docker-compose.yml by deploy/ec2/setup.sh. Videos go to AWS S3, so
 # MinIO is not started; every JVM and database is given a small memory budget.
+#
+# 基础 compose 把每个端口都发布在 0.0.0.0 上，本机开发无所谓，到了 EC2 上就是公网地址。
+# etcd 和 Redis 都没有密码：能连上 etcd 就能改服务发现，把网关的 RPC 流量导到任何地方；
+# 能连上 Redis 就能清空数据，甚至用 CONFIG SET 写文件。不能只靠安全组挡，
+# Docker 发布的端口还会绕过主机上的 ufw（它直接改 iptables）。所以这里全部改成只监听 127.0.0.1：
+# 后端服务、Next 都跑在宿主机上，用 127.0.0.1 访问就够了。
+# `!override` 是整段替换（Compose 默认会把两个文件的 ports 合并，0.0.0.0 那一条还在），需要 Docker Compose 2.24.4 以上。
 services:
+  etcd:
+    ports: !override
+      - "127.0.0.1:2379:2379"
+
   minio:
     profiles: ["local-storage"] # not started on EC2
 
   mysql:
+    ports: !override
+      - "127.0.0.1:3309:3306"
     command:
       - --innodb-buffer-pool-size=192M
       - --performance-schema=OFF
@@ -13,16 +26,23 @@ services:
     restart: unless-stopped
 
   kafka:
+    ports: !override
+      - "127.0.0.1:9092:9092"
     environment:
       KAFKA_HEAP_OPTS: "-Xmx384m -Xms384m"
     restart: unless-stopped
 
   redis:
+    ports: !override
+      - "127.0.0.1:6888:6379"
     # volatile-lru：内存满了只淘汰带 TTL 的缓存 key。点赞的待落库变更、Feed 收件箱等没有 TTL 的数据不会被悄悄删掉。
     # 不要用 allkeys-lru：它会把这些数据和缓存一视同仁地淘汰。
     command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru", "--appendonly", "yes"]
 
   jaeger:
+    ports: !override
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4317:4317"
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
       MEMORY_MAX_TRACES: "5000"

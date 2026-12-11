@@ -54,7 +54,7 @@ seed:
 # Local (non-docker) mode: binaries read app/*/etc/*.yaml, with host env vars
 # pointing at 127.0.0.1 instead of docker service names. Override any var to
 # target another environment (e.g. docker/k8s service names).
-LOCAL_ENV := ETCD_HOSTS=127.0.0.1:2379 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3309 MYSQL_PASSWORD=yourpassword REDIS_HOST=127.0.0.1:6888 KAFKA_BROKERS=127.0.0.1:9092 ACCESS_SECRET=your_access_secret OTLP_ENDPOINT=localhost:4317 RATELIMIT_REDIS_HOST=127.0.0.1:6888 STORAGE_PROVIDER=s3 S3_ENDPOINT=http://127.0.0.1:9000 S3_ACCESS_KEY=reelzero S3_SECRET_KEY=reelzero-secret S3_BUCKET=reelzero S3_PUBLIC_BASE_URL=http://localhost:9000/reelzero
+LOCAL_ENV := ETCD_HOSTS=127.0.0.1:2379 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3309 MYSQL_PASSWORD=yourpassword REDIS_HOST=127.0.0.1:6888 KAFKA_BROKERS=127.0.0.1:9092 ACCESS_SECRET=local-dev-only-secret-do-not-deploy OTLP_ENDPOINT=localhost:4317 RATELIMIT_REDIS_HOST=127.0.0.1:6888 STORAGE_PROVIDER=s3 S3_ENDPOINT=http://127.0.0.1:9000 S3_ACCESS_KEY=reelzero S3_SECRET_KEY=reelzero-secret S3_BUCKET=reelzero S3_PUBLIC_BASE_URL=http://localhost:9000/reelzero
 
 build-local:
 	go build -o bin/gateway ./app/gateway/api

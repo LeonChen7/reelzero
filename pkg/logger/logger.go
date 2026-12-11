@@ -148,6 +148,12 @@ func updateLogger(service string) error {
 	if service == "" {
 		service = defaultSDervice
 	}
+	// 容器里只写标准输出：容器的文件系统随容器删除，写进去的日志没人采集、也没人清理，
+	// 在 k8s 里还会占满临时存储、让 Pod 被驱逐。容器的日志由运行时从标准输出收集。
+	if os.Getenv(LogStdoutOnlyEnv) == "1" {
+		control.setLogger(&Logger{Logger: zap.New(stdoutCore(logLevel), loggerOptions(service)...)})
+		return nil
+	}
 	mainFile, errFile, err := openLogFiles(service)
 	if err != nil {
 		return err

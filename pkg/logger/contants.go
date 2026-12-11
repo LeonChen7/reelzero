@@ -9,6 +9,9 @@ const (
 	// 未设置时自动定位项目根下的 logs/。
 	LogDirEnv = "TIKTOK_LOG_DIR"
 
+	// LogStdoutOnlyEnv 设为 1 时只写标准输出、不写日志文件（容器里用）。
+	LogStdoutOnlyEnv = "TIKTOK_LOG_STDOUT_ONLY"
+
 	LogFilePathTemplate      = "%s/%s/%s/%s.log"
 	ErrorLogFilePathTemplate = "%s/%s/%s/%s_stderr.log"
 

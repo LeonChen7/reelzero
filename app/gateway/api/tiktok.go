@@ -7,6 +7,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log"
 
 	"go_zero-tiktok/app/gateway/api/internal/config"
 	"go_zero-tiktok/app/gateway/api/internal/handler"
@@ -38,6 +39,10 @@ func main() {
 	defer appLogger.Close()
 
 	jwtpkg.SetSecureCookies(c.Auth.SecureCookie) // 上了 HTTPS 就在 yaml 里打开
+	// ACCESS_SECRET 没设置时这里是空字符串，空密钥签的令牌谁都能伪造：宁可起不来
+	if err := jwtpkg.CheckSecret(c.Auth.AccessSecret); err != nil {
+		log.Fatalf("gateway: %v", err)
+	}
 
 	// 访问日志放在最外层，鉴权拒绝的 401、限流拒绝的 429 也能记到。
 	// 配置里关掉了 go-zero 自带的 LogHandler（它对 5xx 会把 Cookie 和请求体一起写进日志）。

@@ -41,9 +41,19 @@ func buildLogCores(mainFile, errFile io.Writer, level zapcore.Level) []zapcore.C
 	return []zapcore.Core{
 		zapcore.NewCore(defaultEnc(), zapcore.Lock(zapcore.AddSync(mainFile)), mainEnabled),
 		zapcore.NewCore(defaultEnc(), zapcore.Lock(zapcore.AddSync(errFile)), errEnabled),
-		zapcore.NewCore(defaultEnc(), zapcore.Lock(consoleSyncer{os.Stdout}), mainEnabled),
+		stdoutCore(level),
 	}
 }
+
+// stdoutCore 标准输出：所有达到级别的日志都要有，包括 ERROR。
+// 终端、docker logs、kubectl logs 都只看标准输出，ERROR 不能只写进 _stderr.log 文件。
+func stdoutCore(level zapcore.Level) zapcore.Core {
+	enabled := zap.LevelEnablerFunc(func(entryLevel zapcore.Level) bool { return entryLevel >= level })
+	return zapcore.NewCore(defaultEnc(), zapcore.Lock(stdout()), enabled)
+}
+
+// stdout 测试里替换它来捕获输出。
+var stdout = func() zapcore.WriteSyncer { return consoleSyncer{os.Stdout} }
 
 // rollingFile limits one file to 10 MB and keeps seven rotated backups.
 type rollingFile struct {

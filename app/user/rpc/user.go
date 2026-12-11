@@ -3,12 +3,14 @@ package main
 import (
 	"flag"
 	"fmt"
+	"log"
 
 	"go_zero-tiktok/app/user/rpc/internal/config"
 	"go_zero-tiktok/app/user/rpc/internal/server"
 	"go_zero-tiktok/app/user/rpc/internal/svc"
 	"go_zero-tiktok/app/user/rpc/secretmethods"
 	"go_zero-tiktok/app/user/rpc/user_pb"
+	jwtpkg "go_zero-tiktok/pkg/jwt"
 	appLogger "go_zero-tiktok/pkg/logger"
 	"go_zero-tiktok/pkg/xerr"
 
@@ -31,6 +33,10 @@ func main() {
 		level = "debug"
 	}
 	appLogger.Init("user-rpc", level)
+	// user.rpc 用这个密钥签发令牌：空的或者是占位值，就等于谁都能签
+	if err := jwtpkg.CheckSecret(c.JwtAuth.AccessSecret); err != nil {
+		log.Fatalf("user-rpc: %v", err)
+	}
 	appLogger.RegisterOTelTraceExtractor()
 	defer appLogger.Close()
 	ctx := svc.NewServiceContext(c)
