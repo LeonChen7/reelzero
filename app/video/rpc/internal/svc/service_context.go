@@ -2,6 +2,7 @@ package svc
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go_zero-tiktok/app/video/rpc/internal/config"
@@ -89,6 +90,12 @@ func NewServiceContext(c config.Config) *ServiceContext {
 			refreshEvery = 10 * time.Minute
 		}
 		cleanerOpts = append(cleanerOpts, worker.WithScoreRefresh(videoService, refreshEvery))
+		// 多副本时清理和重算各自只让一个副本做；两个任务各用一把锁
+		cleanupLock := redis.NewRedisLock(rdb, "lock:worker:hot-cleanup")
+		cleanupLock.SetExpire(300)
+		refreshLock := redis.NewRedisLock(rdb, "lock:worker:hot-refresh")
+		refreshLock.SetExpire(120)
+		cleanerOpts = append(cleanerOpts, worker.WithCleanerLocks(cleanupLock, refreshLock))
 		ctx.HotScoreCleaner = worker.NewHotScoreCleaner(dalRepo.Feed, cleanerOpts...)
 		ctx.HotScoreCleaner.Start(context.Background())
 	}
@@ -102,6 +109,16 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		if c.QoS.LastIDRedisKey != "" {
 			aggOpts = append(aggOpts, worker.WithLastIDRedisKey(c.QoS.LastIDRedisKey))
 		}
+		if c.QoS.Window > 0 {
+			aggOpts = append(aggOpts, worker.WithAggregateWindow(c.QoS.Window))
+		}
+		if c.QoS.MaxBatchesPerRun > 0 {
+			aggOpts = append(aggOpts, worker.WithMaxBatchesPerRun(c.QoS.MaxBatchesPerRun))
+		}
+		// 多副本时只有一个副本在聚合。锁的过期时间按“一轮最多跑多久”给，宁长勿短
+		qosLock := redis.NewRedisLock(rdb, "lock:worker:qos-aggregate")
+		qosLock.SetExpire(int(c.QoS.AggregateInterval.Seconds()))
+		aggOpts = append(aggOpts, worker.WithAggregatorLocker(qosLock))
 		ctx.QoSAggregator = worker.NewQoSAggregator(dalRepo.PlaybackQoS, dalRepo.VideoQoS, rdb, aggOpts...)
 		ctx.QoSAggregator.Start(context.Background())
 	}
@@ -278,12 +295,17 @@ func newHotScoreCalculator(c config.HotConfig) *feedpkg.HotScoreCalculator {
 
 // Close 优雅关闭后台资源。
 func (ctx *ServiceContext) Close() {
+	// 两个 worker 并行停：go-zero 从收到 SIGTERM 起 5.5 秒就强杀，串行等可能超预算
+	var wg sync.WaitGroup
 	if ctx.HotScoreCleaner != nil {
-		ctx.HotScoreCleaner.Stop()
+		wg.Add(1)
+		go func() { defer wg.Done(); ctx.HotScoreCleaner.Stop() }()
 	}
 	if ctx.QoSAggregator != nil {
-		ctx.QoSAggregator.Stop()
+		wg.Add(1)
+		go func() { defer wg.Done(); ctx.QoSAggregator.Stop() }()
 	}
+	wg.Wait()
 	if ctx.consumerUnit != nil {
 		ctx.consumerUnit.Stop()
 	}

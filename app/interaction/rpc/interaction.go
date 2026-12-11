@@ -33,6 +33,9 @@ func main() {
 	appLogger.RegisterOTelTraceExtractor()
 	defer appLogger.Close()
 	ctx := svc.NewServiceContext(c)
+	// 必须 Close：停掉同步器和 Kafka 消费者，并把生产者缓冲里还没发出去的点赞事件发完。
+	// defer 后进先出：先 s.Stop() 停止接收请求，再关后台任务和生产者。
+	defer ctx.Close()
 
 	s := zrpc.MustNewServer(c.RpcServerConf, func(grpcServer *grpc.Server) {
 		interaction_pb.RegisterInteractionServiceServer(grpcServer, server.NewInteractionServiceServer(ctx))

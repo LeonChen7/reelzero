@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"go_zero-tiktok/pkg/contract"
 	"go_zero-tiktok/pkg/xerr"
@@ -19,7 +20,7 @@ func (f *fakePlaybackQoSRepo) GetReportsAfterID(ctx context.Context, lastID int6
 	return nil, nil
 }
 
-func (f *fakePlaybackQoSRepo) GetReportsByVideoIDs(ctx context.Context, videoIDs []int64) ([]*types.PlaybackQoSReport, error) {
+func (f *fakePlaybackQoSRepo) GetReportsByVideoIDs(ctx context.Context, videoIDs []int64, since time.Time) ([]*types.PlaybackQoSReport, error) {
 	return nil, nil
 }
 

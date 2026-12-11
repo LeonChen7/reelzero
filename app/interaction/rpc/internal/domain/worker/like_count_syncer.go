@@ -2,12 +2,12 @@ package worker
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"go_zero-tiktok/app/interaction/rpc/internal/domain"
 	"go_zero-tiktok/app/interaction/rpc/internal/domain/cache"
 	appLogger "go_zero-tiktok/pkg/logger"
+	"go_zero-tiktok/pkg/periodic"
 )
 
 const (
@@ -25,8 +25,8 @@ type LikeCountSyncer struct {
 	interval  time.Duration
 	batchSize int
 
-	stopOnce sync.Once
-	stopCh   chan struct{}
+	locker periodic.Locker
+	runner *periodic.Runner
 }
 
 // SyncerOption 配置函数。
@@ -34,6 +34,12 @@ type SyncerOption func(*LikeCountSyncer)
 
 func WithSyncInterval(d time.Duration) SyncerOption {
 	return func(s *LikeCountSyncer) { s.interval = d }
+}
+
+// WithSyncLocker 多副本部署时，同一时间只让一个副本同步。
+// 不加锁结果也是对的（inflight + 幂等写入），加锁是为了不让每个副本都把同一批变更写一遍。
+func WithSyncLocker(l periodic.Locker) SyncerOption {
+	return func(s *LikeCountSyncer) { s.locker = l }
 }
 
 func WithBatchSize(n int) SyncerOption {
@@ -53,7 +59,6 @@ func NewLikeCountSyncer(
 		popularRepo:     popularRepo,
 		interval:        defaultSyncInterval,
 		batchSize:       defaultBatchSize,
-		stopCh:          make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -63,35 +68,25 @@ func NewLikeCountSyncer(
 
 // Start 启动后台定时同步循环。
 func (s *LikeCountSyncer) Start(ctx context.Context) {
-	appLogger.Info("LikeCountSyncer starting")
 	syncerInterval.Set(s.interval.Seconds())
-	go func() {
-		ticker := time.NewTicker(s.interval)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ctx.Done():
-				appLogger.Infof("LikeCountSyncer stopped: %v", ctx.Err())
-				return
-			case <-s.stopCh:
-				appLogger.Info("LikeCountSyncer stopped by Stop")
-				return
-			case <-ticker.C:
-				if err := s.syncOnce(ctx); err != nil {
-					appLogger.Errorf("LikeCountSyncer sync failed: %v", err)
-				}
-				syncerLastRun.Set(float64(time.Now().Unix()))
-			}
+	opts := []periodic.Option{}
+	if s.locker != nil {
+		opts = append(opts, periodic.WithLocker(s.locker))
+	}
+	s.runner = periodic.Start(ctx, "LikeCountSyncer", s.interval, func(ctx context.Context) {
+		if err := s.syncOnce(ctx); err != nil {
+			appLogger.Errorf("LikeCountSyncer sync failed: %v", err)
 		}
-	}()
+		syncerLastRun.Set(float64(time.Now().Unix()))
+	}, opts...)
 }
 
-// Stop 优雅停止。
+// Stop 停止，并等正在进行的这一轮同步结束（宽限期见 periodic.DefaultStopGrace）。
+// 被取消的那一轮：变更还在 inflight 里，下次启动会接着处理，不会丢。
 func (s *LikeCountSyncer) Stop() {
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
+	if s.runner != nil {
+		s.runner.Stop(periodic.DefaultStopGrace)
+	}
 }
 
 // syncOnce 执行一次批量同步，分别处理点赞与收藏。

@@ -58,6 +58,10 @@ type QoSConfig struct {
 	AggregateBatchSize int32 `json:"AggregateBatchSize"`
 	// LastIDRedisKey 记录上次处理到的上报 id 的 Redis key。
 	LastIDRedisKey string `json:"LastIDRedisKey"`
+	// Window 只用最近这段时间的上报计算指标，为空时 30 天。
+	Window time.Duration `json:",optional"`
+	// MaxBatchesPerRun 一轮最多连续处理多少批，追积压用，为空时 20。
+	MaxBatchesPerRun int `json:",optional"`
 }
 
 // KafkaConfig Kafka 配置。

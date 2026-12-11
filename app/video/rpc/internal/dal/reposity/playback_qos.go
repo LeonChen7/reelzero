@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	qosreporttable "go_zero-tiktok/app/video/rpc/internal/dal/tables/playback_qos_reports"
 	"go_zero-tiktok/pkg/contract"
@@ -75,9 +76,9 @@ func (r *PlaybackQoSRepo) GetReportsAfterID(ctx context.Context, lastID int64, l
 	return r.rowsToReports(rows)
 }
 
-// GetReportsByVideoIDs 批量读取指定视频的全部上报记录（用于重算指标）。
-func (r *PlaybackQoSRepo) GetReportsByVideoIDs(ctx context.Context, videoIDs []int64) ([]*types.PlaybackQoSReport, error) {
-	rows, err := qosreporttable.GetReportsByVideoIDs(ctx, r.db, videoIDs)
+// GetReportsByVideoIDs 批量读取指定视频在 since 之后的上报记录（按时间窗口重算指标）。
+func (r *PlaybackQoSRepo) GetReportsByVideoIDs(ctx context.Context, videoIDs []int64, since time.Time) ([]*types.PlaybackQoSReport, error) {
+	rows, err := qosreporttable.GetReportsByVideoIDs(ctx, r.db, videoIDs, since)
 	if err != nil {
 		return nil, pkgerrors.WithMessage(err, "PlaybackQoSRepo.GetReportsByVideoIDs")
 	}

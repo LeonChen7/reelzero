@@ -31,7 +31,7 @@ func TestHotScoreCleanerRefreshesPeriodically(t *testing.T) {
 	}
 }
 
-// 没配重算时，nil channel 让那个 select 分支永远不触发。
+// 没配重算时只启动清理任务，Stop 也不会因为重算任务是 nil 而出错。
 func TestHotScoreCleanerWithoutRefresh(t *testing.T) {
 	c := NewHotScoreCleaner(nil, WithCleanupInterval(time.Hour))
 	c.Start(context.Background())

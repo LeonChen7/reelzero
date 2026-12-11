@@ -3,6 +3,7 @@ package playback_qos_reports
 import (
 	"context"
 	"testing"
+	"time"
 
 	"go_zero-tiktok/pkg/testutil"
 )
@@ -78,8 +79,27 @@ func TestGetReportsByVideoIDs(t *testing.T) {
 	testutil.AssertNoErr(t, CreateReport(ctx, db, newReport(1, 100, "key-1")))
 	testutil.AssertNoErr(t, CreateReport(ctx, db, newReport(2, 200, "key-2")))
 
-	reports, err := GetReportsByVideoIDs(ctx, db, []int64{100})
+	reports, err := GetReportsByVideoIDs(ctx, db, []int64{100}, time.Now().Add(-time.Hour))
 	testutil.AssertNoErr(t, err)
 	testutil.AssertEqual(t, int64(len(reports)), int64(1))
 	testutil.AssertEqual(t, reports[0].VideoID, int64(100))
+}
+
+// 只读 since 之后的上报，40 天前那条不该被读出来。
+func TestGetReportsByVideoIDsSkipsReportsBeforeSince(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	old := newReport(1, 100, "key-old")
+	old.CreatedAt = now.Add(-40 * 24 * time.Hour)
+	testutil.AssertNoErr(t, CreateReport(ctx, db, old))
+	fresh := newReport(2, 100, "key-new")
+	fresh.CreatedAt = now.Add(-time.Hour)
+	testutil.AssertNoErr(t, CreateReport(ctx, db, fresh))
+
+	reports, err := GetReportsByVideoIDs(ctx, db, []int64{100}, now.Add(-30*24*time.Hour))
+	testutil.AssertNoErr(t, err)
+	testutil.AssertEqual(t, int64(len(reports)), int64(1))
+	testutil.AssertEqual(t, reports[0].IdempotencyKey, "key-new")
 }

@@ -42,6 +42,8 @@ QoS:
   AggregateInterval: 5m
   AggregateBatchSize: 1000
   LastIDRedisKey: "qos:aggregator:last_id"
+  Window: 720h            # 只用最近 30 天的上报
+  MaxBatchesPerRun: 20    # 一轮最多连续处理 20 批，追积压
 
 # 热度分计算与清理配置
 Hot:

@@ -3,27 +3,37 @@ package worker
 import (
 	"context"
 	"strconv"
-	"sync"
 	"time"
 
 	"go_zero-tiktok/app/video/rpc/internal/domain"
 	"go_zero-tiktok/pkg/contract"
 	appLogger "go_zero-tiktok/pkg/logger"
+	"go_zero-tiktok/pkg/periodic"
 
 	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/redis"
 )
 
 // QoSAggregator 定期把 playback_qos_reports 原始上报聚合成 video_qos_stat 指标。
+//
+// 每一轮：从水位线 last_id 往后读一批新上报 → 找出涉及的视频 → 用这些视频最近 window 内的
+// 全部上报重算指标（重算是幂等的，重复跑结果一样）→ 推进水位线。
+//   - 重算只看最近 window（默认 30 天），有 (video_id, created_at) 索引可用，老问题也会随时间淡出；
+//   - 一轮里连续处理多批，直到读到不满一批的为止（最多 maxBatches 批），积压才追得上；
+//   - 循环交给 periodic.Runner：Stop 会等这一轮结束，多副本时用锁只让一个副本跑。
 type QoSAggregator struct {
-	qosRepo    domain.IPlaybackQoSRepo
+	qosRepo     domain.IPlaybackQoSRepo
 	qosStatRepo domain.IVideoQoSRepo
-	rdb        *redis.Redis
-	interval   time.Duration
-	batchSize  int32
-	lastIDKey  string
-	stopOnce   sync.Once
-	stopCh     chan struct{}
+	rdb         *redis.Redis
+	interval    time.Duration
+	batchSize   int32
+	lastIDKey   string
+	window      time.Duration
+	maxBatches  int
+	locker      periodic.Locker
+	now         func() time.Time
+
+	runner *periodic.Runner
 }
 
 // AggregatorOption 配置函数。
@@ -41,6 +51,21 @@ func WithLastIDRedisKey(key string) AggregatorOption {
 	return func(a *QoSAggregator) { a.lastIDKey = key }
 }
 
+// WithAggregateWindow 只用最近 d 内的上报计算指标。
+func WithAggregateWindow(d time.Duration) AggregatorOption {
+	return func(a *QoSAggregator) { a.window = d }
+}
+
+// WithMaxBatchesPerRun 一轮最多连续处理 n 批。
+func WithMaxBatchesPerRun(n int) AggregatorOption {
+	return func(a *QoSAggregator) { a.maxBatches = n }
+}
+
+// WithAggregatorLocker 多副本时只让拿到锁的副本聚合。
+func WithAggregatorLocker(l periodic.Locker) AggregatorOption {
+	return func(a *QoSAggregator) { a.locker = l }
+}
+
 // NewQoSAggregator 创建 QoS 聚合器。
 func NewQoSAggregator(
 	qosRepo domain.IPlaybackQoSRepo,
@@ -55,7 +80,9 @@ func NewQoSAggregator(
 		interval:    5 * time.Minute,
 		batchSize:   5000,
 		lastIDKey:   "qos:aggregator:last_id",
-		stopCh:      make(chan struct{}),
+		window:      30 * 24 * time.Hour,
+		maxBatches:  20,
+		now:         time.Now,
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -63,82 +90,91 @@ func NewQoSAggregator(
 	return a
 }
 
-// Start 启动后台定时聚合循环。
+// Start 启动后台定时聚合（启动时先跑一次）。
 func (a *QoSAggregator) Start(ctx context.Context) {
 	appLogger.Info("QoSAggregator starting")
-	go func() {
-		// 启动时立即执行一次聚合
+	opts := []periodic.Option{periodic.RunImmediately()}
+	if a.locker != nil {
+		opts = append(opts, periodic.WithLocker(a.locker))
+	}
+	a.runner = periodic.Start(ctx, "QoSAggregator", a.interval, func(ctx context.Context) {
 		if err := a.aggregateOnce(ctx); err != nil {
-			appLogger.Errorf("QoSAggregator initial aggregation failed: %v", err)
+			appLogger.Errorf("QoSAggregator aggregation failed: %v", err)
 		}
-
-		ticker := time.NewTicker(a.interval)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ctx.Done():
-				appLogger.Infof("QoSAggregator stopped: %v", ctx.Err())
-				return
-			case <-a.stopCh:
-				appLogger.Info("QoSAggregator stopped by Stop")
-				return
-			case <-ticker.C:
-				if err := a.aggregateOnce(ctx); err != nil {
-					appLogger.Errorf("QoSAggregator aggregation failed: %v", err)
-				}
-			}
-		}
-	}()
+	}, opts...)
 }
 
-// Stop 优雅停止。
+// Stop 停止，并等正在进行的这一轮结束（宽限期见 periodic.DefaultStopGrace）。
+// 被取消的那一批不会推进水位线，下次启动会重新处理，重算是幂等的所以没关系。
 func (a *QoSAggregator) Stop() {
-	a.stopOnce.Do(func() {
-		close(a.stopCh)
-	})
+	if a.runner != nil {
+		a.runner.Stop(periodic.DefaultStopGrace)
+	}
 }
 
-// aggregateOnce 执行一次增量聚合。
+// aggregateOnce 一轮：连续处理多批，直到读到不满一批（追上了）或者达到 maxBatches。
+// 每轮只处理一批的话，吞吐上限是“一批 / 间隔”，写入一快积压就只增不减。
 func (a *QoSAggregator) aggregateOnce(ctx context.Context) error {
 	if a.qosRepo == nil || a.qosStatRepo == nil {
 		return nil
 	}
+	maxBatches := a.maxBatches
+	if maxBatches <= 0 {
+		maxBatches = 1
+	}
+	for i := 0; i < maxBatches; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := a.aggregateBatch(ctx)
+		if err != nil {
+			return err
+		}
+		if n < int(a.batchSize) {
+			return nil
+		}
+	}
+	appLogger.Infof("QoSAggregator hit %d batches in one run, backlog remains", maxBatches)
+	return nil
+}
 
+// aggregateBatch 处理水位线之后的一批上报，返回这一批的条数。
+func (a *QoSAggregator) aggregateBatch(ctx context.Context) (int, error) {
 	lastID, err := a.loadLastID(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	reports, err := a.qosRepo.GetReportsAfterID(ctx, lastID, a.batchSize)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if len(reports) == 0 {
-		return nil
+		return 0, nil
 	}
 
 	videoIDs := distinctVideoIDs(reports)
-	allReports, err := a.qosRepo.GetReportsByVideoIDs(ctx, videoIDs)
+	since := a.now().Add(-a.window)
+	windowReports, err := a.qosRepo.GetReportsByVideoIDs(ctx, videoIDs, since)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	metrics := aggregateMetrics(allReports)
+	metrics := aggregateMetrics(windowReports)
 	for vid, m := range metrics {
 		if err := a.qosStatRepo.UpdateQoSAggregates(ctx, vid, m); err != nil {
-			return err
+			return 0, err
 		}
 	}
 
 	newLastID := maxReportID(reports)
 	if err := a.saveLastID(ctx, newLastID); err != nil {
 		logx.Errorf("QoSAggregator save last_id %d failed: %v", newLastID, err)
-		return err
+		return 0, err
 	}
 
 	appLogger.Infof("QoSAggregator aggregated %d reports for %d videos, last_id=%d", len(reports), len(metrics), newLastID)
-	return nil
+	return len(reports), nil
 }
 
 func (a *QoSAggregator) loadLastID(ctx context.Context) (int64, error) {
@@ -209,15 +245,15 @@ func aggregateMetrics(reports []*types.PlaybackQoSReport) map[int64]types.VideoQ
 
 func calcVideoQoSMetrics(reports []*types.PlaybackQoSReport) types.VideoQoSMetrics {
 	var (
-		totalCount       int64
-		completionSum    float64
-		completionCount  int64
-		stallReports     int64
-		errorReports     int64
-		bufferedMsSum    int64
-		stallCountSum    int64
-		bitrateSum       int64
-		bitrateCount     int64
+		totalCount      int64
+		completionSum   float64
+		completionCount int64
+		stallReports    int64
+		errorReports    int64
+		bufferedMsSum   int64
+		stallCountSum   int64
+		bitrateSum      int64
+		bitrateCount    int64
 	)
 
 	for _, r := range reports {

@@ -147,6 +147,7 @@ func schemaDDL() []string {
 			created_at      datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			UNIQUE (user_id, idempotency_key)
 		)`,
+		`CREATE INDEX idx_video_created ON playback_qos_reports(video_id, created_at)`,
 		`CREATE TABLE video_qos_stat (
 			video_id         bigint   NOT NULL PRIMARY KEY,
 			completion_rate  int      NOT NULL DEFAULT 0,

@@ -2,11 +2,11 @@ package worker
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"go_zero-tiktok/app/video/rpc/internal/domain"
 	appLogger "go_zero-tiktok/pkg/logger"
+	"go_zero-tiktok/pkg/periodic"
 )
 
 // HotScoreCleaner 定期维护热门榜。
@@ -20,8 +20,11 @@ type HotScoreCleaner struct {
 	keepTopN        int
 	refresher       HotScoreRefresher
 	refreshInterval time.Duration
-	stopOnce        sync.Once
-	stopCh          chan struct{}
+	cleanupLock     periodic.Locker
+	refreshLock     periodic.Locker
+
+	cleanupRunner *periodic.Runner
+	refreshRunner *periodic.Runner
 }
 
 // HotScoreRefresher 按当前时间重算热度分（由 VideoService 实现）。
@@ -44,6 +47,13 @@ func WithKeepTopN(n int) CleanerOption {
 	return func(c *HotScoreCleaner) { c.keepTopN = n }
 }
 
+// WithCleanerLocks 多副本时清理和重算都只让一个副本做。两件事本身都是幂等的，锁只是省掉重复的工作。
+// 两个任务要用两把锁：go-zero 的 RedisLock 对同一个持有者是可重入的，共用一把的话，
+// 重算跑完释放锁时会把还在进行的清理的锁也释放掉。
+func WithCleanerLocks(cleanup, refresh periodic.Locker) CleanerOption {
+	return func(c *HotScoreCleaner) { c.cleanupLock, c.refreshLock = cleanup, refresh }
+}
+
 // WithScoreRefresh 定时重算热度分；interval <= 0 表示不重算。
 func WithScoreRefresh(r HotScoreRefresher, interval time.Duration) CleanerOption {
 	return func(c *HotScoreCleaner) { c.refresher, c.refreshInterval = r, interval }
@@ -56,7 +66,6 @@ func NewHotScoreCleaner(feedRepo domain.IFeedRepo, opts ...CleanerOption) *HotSc
 		interval: 24 * time.Hour,
 		window:   24 * time.Hour,
 		keepTopN: 10000,
-		stopCh:   make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -64,50 +73,29 @@ func NewHotScoreCleaner(feedRepo domain.IFeedRepo, opts ...CleanerOption) *HotSc
 	return c
 }
 
-// Start 启动后台定时清理循环。
+// Start 启动两个定时任务：清理（启动时先跑一次）和重算。
 func (c *HotScoreCleaner) Start(ctx context.Context) {
-	appLogger.Info("HotScoreCleaner starting")
-	go func() {
-		// 启动时立即执行一次清理
+	cleanupOpts := []periodic.Option{periodic.RunImmediately()}
+	if c.cleanupLock != nil {
+		cleanupOpts = append(cleanupOpts, periodic.WithLocker(c.cleanupLock))
+	}
+	c.cleanupRunner = periodic.Start(ctx, "HotScoreCleaner.cleanup", c.interval, func(ctx context.Context) {
 		if err := c.cleanupOnce(ctx); err != nil {
-			appLogger.Errorf("HotScoreCleaner initial cleanup failed: %v", err)
+			appLogger.Errorf("HotScoreCleaner cleanup failed: %v", err)
 		}
-
-		ticker := time.NewTicker(c.interval)
-		defer ticker.Stop()
-
-		// 不重算时用一个永远不会触发的 channel：从 nil channel 接收会一直阻塞，select 里这个分支等于不存在
-		var refreshC <-chan time.Time
-		if c.refresher != nil && c.refreshInterval > 0 {
-			refresh := time.NewTicker(c.refreshInterval)
-			defer refresh.Stop()
-			refreshC = refresh.C
+	}, cleanupOpts...)
+	if c.refresher != nil && c.refreshInterval > 0 {
+		var refreshOpts []periodic.Option
+		if c.refreshLock != nil {
+			refreshOpts = append(refreshOpts, periodic.WithLocker(c.refreshLock))
 		}
-
-		for {
-			select {
-			case <-refreshC:
-				c.refreshOnce(ctx)
-			case <-ctx.Done():
-				appLogger.Infof("HotScoreCleaner stopped: %v", ctx.Err())
-				return
-			case <-c.stopCh:
-				appLogger.Info("HotScoreCleaner stopped by Stop")
-				return
-			case <-ticker.C:
-				if err := c.cleanupOnce(ctx); err != nil {
-					appLogger.Errorf("HotScoreCleaner cleanup failed: %v", err)
-				}
-			}
-		}
-	}()
+		c.refreshRunner = periodic.Start(ctx, "HotScoreCleaner.refresh", c.refreshInterval, c.refreshOnce, refreshOpts...)
+	}
 }
 
-// Stop 优雅停止。
+// Stop 并行停止两个任务，等正在执行的那一轮结束（宽限期见 periodic.DefaultStopGrace）。
 func (c *HotScoreCleaner) Stop() {
-	c.stopOnce.Do(func() {
-		close(c.stopCh)
-	})
+	periodic.StopAll(periodic.DefaultStopGrace, c.cleanupRunner, c.refreshRunner)
 }
 
 // refreshOnce 重算一次热度分，失败只记日志，下个周期再试。

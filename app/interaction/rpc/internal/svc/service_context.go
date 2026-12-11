@@ -73,9 +73,12 @@ func NewServiceContext(c config.Config) *ServiceContext {
 		ctx.startKafkaConsumer(c)
 	}
 
-	// Redis dirty-set 兜底同步器：默认关闭，仅在 Kafka 消费异常/未启用时打开，定期对齐 Redis 与 MySQL。
+	// 点赞/收藏落库的同步器：定期把 Redis 里变过的视频写回 MySQL（etc 里默认开启）。
 	if c.LikeSync.Enable {
-		opts := []worker.SyncerOption{}
+		// 多副本时只有一个副本在同步；锁 60 秒过期，副本挂了别人最多等 60 秒接手
+		lock := redis.NewRedisLock(rdb, "lock:worker:like-sync")
+		lock.SetExpire(60)
+		opts := []worker.SyncerOption{worker.WithSyncLocker(lock)}
 		if c.LikeSync.Interval > 0 {
 			opts = append(opts, worker.WithSyncInterval(c.LikeSync.Interval))
 		}
