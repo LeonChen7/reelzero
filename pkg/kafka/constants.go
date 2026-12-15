@@ -18,3 +18,8 @@ const (
 
 	partitionFetchRetryWait = 2 * time.Second
 )
+
+// DLQTopic 消费组的死信 topic 名。broker 开着自动建 topic，第一次写入时创建。
+func DLQTopic(groupID string) string {
+	return groupID + ".dlq"
+}

@@ -202,14 +202,6 @@ func (r *VideoBaseinfoRepo) GetVideosByAuthorID(ctx context.Context, authorID in
 	return r.VideosToResponse(videos), total, nil
 }
 
-func (r *VideoBaseinfoRepo) GetVideoByLastTime(ctx context.Context, lastTime string, pageNum, pageSize int32) ([]types.VideoBaseinfo, int64, error) {
-	videos, total, err := videobasetable.GetVideoByLastTime(ctx, r.db, lastTime, pageNum, pageSize)
-	if err != nil {
-		return nil, 0, pkgerrors.WithMessage(err, "VideoBaseinfoRepo.GetVideoByLastTime")
-	}
-	return r.VideosToResponse(videos), total, nil
-}
-
 func (r *VideoBaseinfoRepo) GetVideosByCursor(ctx context.Context, publishedAt, videoID int64, limit int32) ([]types.VideoBaseinfo, error) {
 	videos, err := videobasetable.GetVideosByCursor(ctx, r.db, publishedAt, videoID, limit)
 	if err != nil {

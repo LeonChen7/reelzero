@@ -13,6 +13,7 @@ type ConsumerTopicConfig struct{ Topic string }
 type MultiTopicConsumerUnit struct {
 	pool     *WorkerPool
 	fetchers []*Partition
+	dlq      *Producer // 由本单元创建的死信生产者，Stop 时关闭
 }
 
 func NewMultiTopicConsumerUnit(pool *WorkerPool, fetchers []*Partition) *MultiTopicConsumerUnit {
@@ -27,6 +28,12 @@ func NewMultiTopicConsumerUnitFromConfigs(configs []ConsumerTopicConfig, brokers
 	// 失败处理：有限次指数退避重试，超过上限先触发 OnFailure 降级回调（若配置），
 	// 仍失败则写 DLQ（若配置）/跳过并提交 offset，
 	// 防止单条 poison message 阻塞整个分片消费进度。
+	// 只给了死信 topic 没给生产者：自己建一个同步生产者，写成功才算进了死信
+	var dlq *Producer
+	if retryCfg.DLQTopic != "" && retryCfg.DLQProducer == nil {
+		dlq = NewProducerWithConfig(ProducerConfig{Brokers: brokers, Topic: retryCfg.DLQTopic, RequiredAcks: int(kafkaGo.RequireAll)})
+		retryCfg.DLQProducer = dlq
+	}
 	pool := NewWorkerPool(workerCount, queueSize, NewRetryConsumer(handler, retryCfg))
 	fetchers := make([]*Partition, 0, len(configs))
 	for _, cfg := range configs {
@@ -41,7 +48,7 @@ func NewMultiTopicConsumerUnitFromConfigs(configs []ConsumerTopicConfig, brokers
 		})
 		fetchers = append(fetchers, NewPartition(NewReader(r), pool))
 	}
-	return &MultiTopicConsumerUnit{pool: pool, fetchers: fetchers}
+	return &MultiTopicConsumerUnit{pool: pool, fetchers: fetchers, dlq: dlq}
 }
 
 func (u *MultiTopicConsumerUnit) Start(ctx context.Context) {
@@ -63,6 +70,11 @@ func (u *MultiTopicConsumerUnit) Stop() {
 	for _, f := range u.fetchers {
 		if err := f.Close(); err != nil {
 			appLogger.Errorf("close fetcher reader failed: %v", err)
+		}
+	}
+	if u.dlq != nil {
+		if err := u.dlq.Close(); err != nil {
+			appLogger.Errorf("close dlq producer failed: %v", err)
 		}
 	}
 }

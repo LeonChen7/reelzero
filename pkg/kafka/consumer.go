@@ -24,11 +24,16 @@ func (e *DecodeError) Error() string {
 func (e *DecodeError) Unwrap() error { return e.Err }
 
 type KafkaReader struct {
-	r *kafkaGo.Reader
+	r   *kafkaGo.Reader
+	lag *lagTracker // 只有消费组模式才有“已提交位置”，才算延迟
 }
 
 func NewReader(r *kafkaGo.Reader) *KafkaReader {
-	return &KafkaReader{r: r}
+	k := &KafkaReader{r: r}
+	if group := r.Config().GroupID; group != "" {
+		k.lag = newLagTracker(group)
+	}
+	return k
 }
 
 // NewGroupReader 创建消费者组模式的 Reader，业务侧优先使用这个。
@@ -62,6 +67,9 @@ func (k *KafkaReader) Fetch(ctx context.Context) (*Event, error) {
 	if err != nil {
 		return nil, xerr.Wrap(err, "KafkaReader.Fetch.FetchMessage")
 	}
+	if k.lag != nil {
+		k.lag.fetched(m.Topic, m.Partition, m.Offset, m.HighWaterMark)
+	}
 
 	var event Event
 	if err := json.Unmarshal(m.Value, &event); err != nil {
@@ -94,6 +102,9 @@ func (k *KafkaReader) Commit(ctx context.Context, msg *Message) error {
 		Offset:    msg.Offset,
 	}); err != nil {
 		return xerr.Wrap(err, "KafkaReader.Commit.CommitMessages")
+	}
+	if k.lag != nil {
+		k.lag.committed(msg.Topic, msg.Partition, msg.Offset)
 	}
 	return nil
 }

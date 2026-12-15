@@ -86,6 +86,9 @@ func (s *AuthService) Register(ctx context.Context, username, password string) (
 
 // Login 用户登录
 func (s *AuthService) Login(ctx context.Context, username, password, mfaCode string) (*LoginResult, error) {
+	if err := s.checkLocked(ctx, username); err != nil {
+		return nil, err
+	}
 	user, err := s.userRepo.GetUserByUsername(ctx, username)
 	if err != nil {
 		var codeErr *xerr.CodeError
@@ -95,11 +98,13 @@ func (s *AuthService) Login(ctx context.Context, username, password, mfaCode str
 		}
 		// 用户不存在：也做一次同样耗时的哈希，不让响应时间泄露用户名是否存在
 		myutils.BurnPasswordCheck(password)
+		s.recordFailure(ctx, username) // 不存在的账号也计数，否则能借锁不锁探测账号是否存在
 		return nil, xerr.NewInvalidParam("用户名或密码错误")
 	}
 
 	ok, needsRehash := myutils.VerifyPassword(password, user.Password)
 	if !ok {
+		s.recordFailure(ctx, username)
 		return nil, xerr.NewInvalidParam("用户名或密码错误")
 	}
 	if needsRehash {
@@ -119,9 +124,19 @@ func (s *AuthService) Login(ctx context.Context, username, password, mfaCode str
 			return nil, xerr.HandleDaoError(err, "Login.FindUserMFASecret")
 		}
 		if err := s.mfa.ValidateMfaCode(ctx, secret, mfaCode); err != nil {
+			s.recordFailure(ctx, username)
 			return nil, xerr.NewInvalidParam("MFA 验证失败")
 		}
+		fresh, err := s.claimMfaCode(ctx, user.UserID, mfaCode)
+		if err != nil {
+			return nil, xerr.HandleDaoError(err, "Login.ClaimMfaCode")
+		}
+		if !fresh {
+			return nil, xerr.NewInvalidParam(mfaCodeUsedMsg)
+		}
 	}
+
+	s.resetFailures(ctx, username)
 
 	accessToken, err := s.token.GenerateAccessToken(s.secret, user.UserID)
 	if err != nil {

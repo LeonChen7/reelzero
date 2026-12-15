@@ -423,21 +423,32 @@ func (c *LikeCountCache) Counts(ctx context.Context, rel Relation, videoIDs []in
 	return cached, missed, nil
 }
 
-// SetCounts 批量写计数缓存（通常是 MySQL 回源之后）。
+// SetCounts 回源后把 MySQL 的计数填进缓存，只填缓存里还没有的视频。
+// 回源读 MySQL 和写缓存之间，syncer 可能已经落库并写入了更新的值（FinishSync）；
+// 这里要是直接覆盖，旧值会一直留到下一次有人点赞，所以用 HSETNX，已有的值以缓存为准。
 func (c *LikeCountCache) SetCounts(ctx context.Context, rel Relation, counts map[int64]int64) error {
 	if len(counts) == 0 {
 		return nil
 	}
-	kvs := make(map[string]string, len(counts))
+	args := make([]any, 0, 2*len(counts)+1)
+	args = append(args, likeKeyTTLSeconds)
 	for id, count := range counts {
-		kvs[strconv.FormatInt(id, 10)] = strconv.FormatInt(count, 10)
+		args = append(args, strconv.FormatInt(id, 10), strconv.FormatInt(count, 10))
 	}
-	if err := c.rdb.HmsetCtx(ctx, rel.countKey, kvs); err != nil {
+	if _, err := c.rdb.EvalCtx(ctx, fillCountsScript, []string{rel.countKey}, args...); err != nil {
 		return xerr.Wrap(err, "LikeCountCache.SetCounts")
 	}
-	_ = c.rdb.ExpireCtx(ctx, rel.countKey, likeKeyTTLSeconds)
 	return nil
 }
+
+// fillCountsScript KEYS[1]=计数 hash  ARGV[1]=TTL ARGV[2..]=video_id, count 成对
+const fillCountsScript = `
+for i = 2, #ARGV, 2 do
+	redis.call('HSETNX', KEYS[1], ARGV[i], ARGV[i + 1])
+end
+redis.call('EXPIRE', KEYS[1], ARGV[1])
+return 1
+`
 
 // MarkDirty 把视频加入脏集合，让 syncer 下一轮重新统计它的计数。
 func (c *LikeCountCache) MarkDirty(ctx context.Context, rel Relation, videoID int64) error {
@@ -458,6 +469,15 @@ func (c *LikeCountCache) PeekDirtyVideos(ctx context.Context, rel Relation, batc
 		return nil, xerr.Wrap(err, "LikeCountCache.PeekDirtyVideos")
 	}
 	return parseIDs(members, rel.name+" dirty video_id"), nil
+}
+
+// DirtyCount 还有多少个视频等着落库。持续上涨说明 syncer 跟不上或者一直在失败。
+func (c *LikeCountCache) DirtyCount(ctx context.Context, rel Relation) (int64, error) {
+	n, err := c.rdb.ScardCtx(ctx, rel.dirtyKey)
+	if err != nil {
+		return 0, xerr.Wrap(err, "LikeCountCache.DirtyCount")
+	}
+	return n, nil
 }
 
 // TakePendingOps 取出一个视频待落库的变更：adds 是要插入 MySQL 的用户，removes 是要删除的。

@@ -16,4 +16,12 @@ var (
 		Namespace: "reelzero", Subsystem: "like_syncer", Name: "flushed_videos_total",
 		Help: "Videos whose likes or favorites were written to MySQL.", Labels: []string{"kind"},
 	})
+	syncerFailed = metric.NewCounterVec(&metric.CounterVecOpts{
+		Namespace: "reelzero", Subsystem: "like_syncer", Name: "failed_videos_total",
+		Help: "Videos whose flush to MySQL failed this round; they stay dirty and are retried.", Labels: []string{"kind"},
+	})
+	syncerBacklog = metric.NewGaugeVec(&metric.GaugeVecOpts{
+		Namespace: "reelzero", Subsystem: "like_syncer", Name: "dirty_videos",
+		Help: "Videos with changes still waiting to be written to MySQL.", Labels: []string{"kind"},
+	})
 )

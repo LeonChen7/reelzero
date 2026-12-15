@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"sort"
-	"strings"
 	"time"
 
 	"go_zero-tiktok/app/video/rpc/internal/dal/query"
 	"go_zero-tiktok/pkg/xerr"
 
-	myutils "go_zero-tiktok/pkg/utils"
 
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
@@ -108,31 +106,6 @@ func GetVideosByAuthorID(ctx context.Context, db *gorm.DB, authorID int64, pageN
 		return nil, 0, xerr.Wrap(err, "get videos by author failed")
 	}
 
-	return videos, total, nil
-}
-
-func GetVideoByLastTime(ctx context.Context, db *gorm.DB, lastTime string, pageNum, pageSize int32) ([]VideoBaseinfo, int64, error) {
-	// 兜底查询与 Redis 索引路径保持一致的软删过滤，避免已删视频从兜底路径漏出。
-	dbQuery := db.WithContext(ctx).Model(&VideoBaseinfo{}).Where("deleted_at IS NULL")
-	lastTime = strings.TrimSpace(lastTime)
-	if lastTime != "" {
-		RealTime, err := myutils.StrToTime(lastTime, "")
-		if err != nil {
-			return nil, 0, xerr.Wrap(err, "parse last time failed")
-		}
-		dbQuery = dbQuery.Where("created_at < ?", RealTime)
-	}
-
-	var total int64
-	if err := dbQuery.Count(&total).Error; err != nil {
-		return nil, 0, xerr.Wrap(err, "get videos by last time count failed")
-	}
-
-	var videos []VideoBaseinfo
-	if err := dbQuery.Scopes(query.Paginate(int(pageNum), int(pageSize))).
-		Find(&videos).Error; err != nil {
-		return nil, 0, xerr.Wrap(err, "get videos by last time failed")
-	}
 	return videos, total, nil
 }
 

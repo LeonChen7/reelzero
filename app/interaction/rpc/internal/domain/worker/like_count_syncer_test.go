@@ -142,7 +142,8 @@ func TestSyncRetriesAfterMySQLFailure(t *testing.T) {
 	_, err := e.cache.LikeVideo(ctx, 7, 9)
 	testutil.AssertNoErr(t, err)
 
-	testutil.AssertNoErr(t, s.syncOnce(ctx))
+	// 有视频落库失败，这一轮必须报错：periodic 记成 error，WorkerFailing 才会响
+	testutil.AssertErr(t, s.syncOnce(ctx))
 	if got := e.likers(t, 9); len(got) != 0 {
 		t.Fatalf("likers after the failed round = %v, want none", got)
 	}
@@ -157,4 +158,44 @@ func TestSyncRetriesAfterMySQLFailure(t *testing.T) {
 	if ok, _ := e.mr.SIsMember("video:like:dirty", "9"); ok {
 		t.Fatal("video still dirty after a successful flush")
 	}
+}
+
+// 一个视频失败不能挡住同一轮里的其他视频，积压数要能看到。
+func TestSyncFailureDoesNotBlockOthersAndReportsBacklog(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.seedLikes(t, 9)
+	e.seedLikes(t, 10)
+	flaky := &videoFlakyRepo{VideoInteractionRepo: e.repo, failVideo: 9}
+	s := NewLikeCountSyncer(e.cache, flaky, e.stat)
+
+	_, err := e.cache.LikeVideo(ctx, 7, 9)
+	testutil.AssertNoErr(t, err)
+	_, err = e.cache.LikeVideo(ctx, 7, 10)
+	testutil.AssertNoErr(t, err)
+
+	n, err := e.cache.DirtyCount(ctx, cache.Like)
+	testutil.AssertNoErr(t, err)
+	testutil.AssertEqual(t, n, int64(2))
+
+	err = s.syncOnce(ctx)
+	testutil.AssertErr(t, err)
+	if got := e.likers(t, 10); !reflect.DeepEqual(got, []int64{7}) {
+		t.Fatalf("likers of video 10 = %v, want [7]", got)
+	}
+	n, err = e.cache.DirtyCount(ctx, cache.Like)
+	testutil.AssertNoErr(t, err)
+	testutil.AssertEqual(t, n, int64(1))
+}
+
+type videoFlakyRepo struct {
+	*reposity.VideoInteractionRepo
+	failVideo int64
+}
+
+func (f *videoFlakyRepo) BatchAddLikeInteractions(ctx context.Context, videoID int64, userIDs []int64) error {
+	if videoID == f.failVideo {
+		return errors.New("mysql: lock wait timeout exceeded")
+	}
+	return f.VideoInteractionRepo.BatchAddLikeInteractions(ctx, videoID, userIDs)
 }

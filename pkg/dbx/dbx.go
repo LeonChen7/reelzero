@@ -66,10 +66,19 @@ func MustOpen(dsn string, pool PoolConf) *gorm.DB {
 	sqlDB.SetMaxIdleConns(p.MaxIdleConns)
 	sqlDB.SetConnMaxLifetime(p.ConnMaxLifetime)
 	sqlDB.SetConnMaxIdleTime(p.ConnMaxIdleTime)
+	watchPool(dbName(dsn), sqlDB)
 	return db
 }
 
 // sqliteCoder 是 glebarez/go-sqlite 错误实现的接口，这里不 import 它，避免把 SQLite 驱动编进生产二进制。
+// dbName 指标上用库名区分不同服务的连接池，解析不了就叫 unknown。
+func dbName(dsn string) string {
+	if cfg, err := mysql.ParseDSN(dsn); err == nil && cfg.DBName != "" {
+		return cfg.DBName
+	}
+	return "unknown"
+}
+
 type sqliteCoder interface{ Code() int }
 
 const (

@@ -11,7 +11,6 @@ import (
 	"go_zero-tiktok/pkg/dbx"
 	appkafka "go_zero-tiktok/pkg/kafka"
 
-	"github.com/zeromicro/go-zero/core/logx"
 	"github.com/zeromicro/go-zero/core/stores/redis"
 	"gorm.io/gorm"
 )
@@ -114,14 +113,8 @@ func (ctx *ServiceContext) startKafkaConsumer(c config.Config) {
 		handler,
 		workerCount,
 		queueSize,
-		appkafka.RetryConfig{
-			MaxRetry: 3,
-			OnFailure: func(c context.Context, msg *appkafka.Event, err error) error {
-				// 消费失败兜底：记录日志并告警。最终一致性由 LikeSync（Redis dirty-set 同步器）保证。
-				logx.Errorf("kafka like event consume failed after retries: %v", err)
-				return nil
-			},
-		},
+		// 重试耗尽的消息写进死信 topic，之后可以排查、重放；进了死信还是丢了，看 reelzero_kafka_consumer_failed_total
+		appkafka.RetryConfig{MaxRetry: 3, DLQTopic: appkafka.DLQTopic(c.Kafka.GroupID)},
 	)
 	ctx.consumerUnit.Start(context.Background())
 }

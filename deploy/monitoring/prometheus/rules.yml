@@ -77,3 +77,49 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "后台任务 {{ $labels.name }} 5 分钟内丢了 {{ $value }} 个"
+
+      # 点赞/收藏落库积压：syncer 一直失败或者跟不上，Redis 里的变更越堆越多
+      - alert: LikeSyncBacklog
+        expr: max by (kind) (reelzero_like_syncer_dirty_videos) > 1000
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.kind }} 有 {{ $value }} 个视频的变更还没落库"
+
+      - alert: KafkaConsumerLag
+        expr: sum by (group, topic) (reelzero_kafka_consumer_lag) > 1000
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "消费组 {{ $labels.group }} 在 {{ $labels.topic }} 上积压 {{ $value }} 条"
+
+      # 有积压但 5 分钟没提交过：消费卡住了（下游挂了在重试，或者 worker 卡死）。
+      # 分区 rebalance 之后旧副本的指标不再更新，所以积压取副本间最小值、提交时间取最大值
+      - alert: KafkaConsumerStalled
+        expr: |
+          min by (group, topic, partition) (reelzero_kafka_consumer_lag) > 0
+            and on (group, topic, partition)
+          time() - max by (group, topic, partition) (reelzero_kafka_consumer_last_commit_seconds) > 300
+        labels: { severity: warning }
+        annotations:
+          summary: "消费组 {{ $labels.group }} 在 {{ $labels.topic }}/{{ $labels.partition }} 上有积压但 5 分钟没有提交"
+
+      - alert: KafkaMessagesDropped
+        expr: sum by (topic) (increase(reelzero_kafka_consumer_failed_total{outcome="dropped"}[5m])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.topic }} 有 {{ $value }} 条消息重试耗尽且没进死信，已丢弃"
+
+      - alert: KafkaDeadLetters
+        expr: sum by (topic) (increase(reelzero_kafka_consumer_failed_total{outcome="dlq"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.topic }} 最近 15 分钟有 {{ $value }} 条消息进了死信"
+
+      # 平均每秒有超过 100ms 花在等连接上：连接池不够用，不是 SQL 慢
+      - alert: DBPoolWaiting
+        expr: sum by (instance) (rate(reelzero_db_pool_wait_seconds_total[5m])) > 0.1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }} 在等数据库连接（每秒 {{ $value | humanize }} 秒）"

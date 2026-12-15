@@ -112,35 +112,6 @@ func TestSearchVideosByKeyword(t *testing.T) {
 	}
 }
 
-// TestGetVideoByLastTime_CursorPath 时间游标分页与非法时间
-func TestGetVideoByLastTime_CursorPath(t *testing.T) {
-	t.Run("游标翻页", func(t *testing.T) {
-		db := testutil.NewTestDB(t)
-		ctx := context.Background()
-		for i := int64(1); i <= 5; i++ {
-			testutil.AssertNoErr(t, CreateVideo(ctx, db, newVideo(100+i, 500, "t", "")))
-		}
-
-		page1, total, err := GetVideoByLastTime(ctx, db, "", 1, 2)
-		testutil.AssertNoErr(t, err)
-		testutil.AssertEqual(t, total, int64(5))
-		testutil.AssertEqual(t, int64(len(page1)), int64(2))
-
-		last := page1[len(page1)-1]
-		page2, _, err := GetVideoByLastTime(ctx, db, last.CreatedAt.Format("2006-01-02 15:04:05.000"), 1, 2)
-		testutil.AssertNoErr(t, err)
-		if int64(len(page2)) == 0 {
-			t.Fatal("expected more videos via cursor")
-		}
-	})
-
-	t.Run("非法时间报错", func(t *testing.T) {
-		db := testutil.NewTestDB(t)
-		_, _, err := GetVideoByLastTime(context.Background(), db, "not-a-time", 1, 10)
-		testutil.AssertErr(t, err)
-	})
-}
-
 // TestGetVideosByCursor_PagesToTheEnd 按 (created_at, video_id) 游标一页页翻到底。
 // 参数必须是时间而不是毫秒整数：和 DATETIME 列比较时，MySQL 转不成日期，SQLite 里整数永远小于文本，
 // 两边都会从第二页起返回空。这里还放了同一毫秒发布的几个视频，检查 video_id 精断。

@@ -250,3 +250,33 @@ func TestIsMembersMatchesIsMember(t *testing.T) {
 		t.Fatal("user 8 never liked video 200")
 	}
 }
+
+// 回源写计数和 syncer 写计数会撞：回源先读到 MySQL 的旧值，syncer 落库后把新值写进缓存，
+// 回源这时候再写，旧值就把新值盖掉了，而且视频已经不脏，要等下一次有人点赞才会被纠正。
+func TestFillCountsDoesNotOverwriteSyncedValue(t *testing.T) {
+	c, _ := newCache(t, &fakeSource{})
+	ctx := context.Background()
+
+	staleFromMySQL := map[int64]int64{9: 3}
+	if err := c.FinishSync(ctx, Like, 9, 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetLikeCounts(ctx, staleFromMySQL); err != nil {
+		t.Fatal(err)
+	}
+	counts, missing, err := c.GetLikeCounts(ctx, []int64{9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(missing) != 0 || counts[9] != 5 {
+		t.Fatalf("count = %v (missing %v), want 5 from the syncer", counts, missing)
+	}
+
+	if err := c.SetLikeCounts(ctx, map[int64]int64{10: 2}); err != nil {
+		t.Fatal(err)
+	}
+	counts, _, _ = c.GetLikeCounts(ctx, []int64{10})
+	if counts[10] != 2 {
+		t.Fatalf("count of an uncached video = %d, want 2", counts[10])
+	}
+}

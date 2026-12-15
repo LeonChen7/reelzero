@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	appLogger "go_zero-tiktok/pkg/logger"
 )
@@ -39,6 +40,11 @@ type WorkerPool struct {
 	wg       sync.WaitGroup
 	stopOnce sync.Once
 	stopCh   chan struct{} // StopAndWait 关闭，worker 收到后进入 drain 模式
+
+	// consumeCtx 传给 handler。StopAndWait 等了 poolStopGrace 还没处理完就取消它，
+	// 正在重试等待的消息立刻返回、不提交，剩下的 drain 也很快结束。
+	consumeCtx    context.Context
+	cancelConsume context.CancelFunc
 }
 
 // NewWorkerPool 创建分片 Worker 池。
@@ -56,10 +62,13 @@ func NewWorkerPool(workers int, queueSize int, h ConsumerHandler) *WorkerPool {
 	for i := range shards {
 		shards[i] = make(chan Job, queueSize)
 	}
+	consumeCtx, cancel := context.WithCancel(context.Background())
 	return &WorkerPool{
-		shards:  shards,
-		handler: h,
-		stopCh:  make(chan struct{}),
+		shards:        shards,
+		handler:       h,
+		stopCh:        make(chan struct{}),
+		consumeCtx:    consumeCtx,
+		cancelConsume: cancel,
 	}
 }
 
@@ -109,7 +118,7 @@ func (p *WorkerPool) runWorker(ctx context.Context, workerID int, shard <-chan J
 }
 
 // drain 停止接收新任务后，把分片队列中已提交的任务全部处理完再退出。
-// 收尾处理使用后台 ctx（safeConsume 内部），不随原 ctx 取消而中断。
+// 处理用的是 consumeCtx：不随 Start 的 ctx 取消而中断，但 StopAndWait 超过宽限期会取消它。
 func (p *WorkerPool) drain(workerID int, shard <-chan Job) {
 	for {
 		select {
@@ -140,7 +149,7 @@ func (p *WorkerPool) safeConsume(msg *Event) (err error) {
 			err = fmt.Errorf("handler panic: %v\n%s", r, debug.Stack())
 		}
 	}()
-	ctx, span := startConsumeSpan(context.Background(), msg)
+	ctx, span := startConsumeSpan(p.consumeCtx, msg)
 	defer func() { endSpan(span, err) }()
 	return p.handler.Consume(ctx, msg)
 }
@@ -171,10 +180,26 @@ func (p *WorkerPool) SubmitCtx(ctx context.Context, e *Event, commit CommitFunc)
 	}
 }
 
-// StopAndWait 优雅关闭：停止接收新任务，等待已提交任务全部处理完毕。
+// StopAndWait 优雅关闭：停止接收新任务，等已提交的任务处理完。
+// 超过 poolStopGrace 还没处理完（通常是下游挂了、每条都在退避重试），就取消 consumeCtx：
+// 剩下的消息不提交 offset，重启后重投，停机时间不会超过容器的宽限期。
 func (p *WorkerPool) StopAndWait() {
 	p.stopOnce.Do(func() {
 		close(p.stopCh)
 	})
-	p.wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		p.wg.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(poolStopGrace)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		appLogger.Warnf("kafka worker pool did not drain within %v, canceling in-flight messages", poolStopGrace)
+		p.cancelConsume()
+		<-done
+	}
+	p.cancelConsume()
 }

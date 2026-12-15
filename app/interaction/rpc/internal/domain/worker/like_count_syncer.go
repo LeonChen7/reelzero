@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"go_zero-tiktok/app/interaction/rpc/internal/domain"
@@ -89,10 +90,16 @@ func (s *LikeCountSyncer) Stop() {
 }
 
 // syncOnce 执行一次批量同步，分别处理点赞与收藏。
+// 某个视频失败不影响同一轮的其他视频，但这一轮要返回错误：
+// 只打日志的话 periodic 会记成 ok，WorkerFailing / WorkerStale 永远不会响，积压只能靠人看日志发现。
 func (s *LikeCountSyncer) syncOnce(ctx context.Context) error {
 	if s.cache == nil {
 		return nil
 	}
+	var (
+		failed   int
+		firstErr error
+	)
 	for _, k := range s.kinds() {
 		videoIDs, err := s.cache.PeekDirtyVideos(ctx, k.rel, s.batchSize)
 		if err != nil {
@@ -102,10 +109,21 @@ func (s *LikeCountSyncer) syncOnce(ctx context.Context) error {
 			if err := s.syncVideo(ctx, k, videoID); err != nil {
 				// 不清脏标记、不删 inflight：下一轮会再处理同一批变更
 				appLogger.Errorf("sync %s of video %d failed, will retry: %v", k.rel.Name(), videoID, err)
+				syncerFailed.Inc(k.rel.Name())
+				failed++
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			syncerFlushed.Inc(k.rel.Name())
 		}
+		if n, err := s.cache.DirtyCount(ctx, k.rel); err == nil {
+			syncerBacklog.Set(float64(n), k.rel.Name())
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d video(s) failed to sync, first error: %w", failed, firstErr)
 	}
 	return nil
 }

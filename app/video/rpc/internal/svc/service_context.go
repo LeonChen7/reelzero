@@ -135,7 +135,7 @@ func NewServiceContext(c config.Config) *ServiceContext {
 // startKafkaConsumer 启动 Kafka 消费：热度分重算事件 + 访问事件。
 func (ctx *ServiceContext) startKafkaConsumer(c config.Config, videoService *videodomain.VideoService) {
 	handler := videodomain.NewHotScoreEventHandler(videoService)
-	ctx.consumerUnit = newKafkaConsumerUnit(c, handler, "kafka hot-score event consume failed after retries: %v")
+	ctx.consumerUnit = newKafkaConsumerUnit(c, handler)
 	ctx.consumerUnit.Start(context.Background())
 }
 
@@ -164,18 +164,12 @@ func (ctx *ServiceContext) startTrackingKafkaConsumer(c config.Config, videoServ
 		handler,
 		workerCount,
 		queueSize,
-		appkafka.RetryConfig{
-			MaxRetry: 3,
-			OnFailure: func(ctx context.Context, msg *appkafka.Event, err error) error {
-				logx.Errorf("kafka tracking event consume failed after retries: %v", err)
-				return nil
-			},
-		},
+		appkafka.RetryConfig{MaxRetry: 3, DLQTopic: appkafka.DLQTopic(c.Kafka.GroupID + "-tracking")},
 	)
 	ctx.trackingConsumerUnit.Start(context.Background())
 }
 
-func newKafkaConsumerUnit(c config.Config, handler appkafka.ConsumerHandler, errFormat string) *appkafka.MultiTopicConsumerUnit {
+func newKafkaConsumerUnit(c config.Config, handler appkafka.ConsumerHandler) *appkafka.MultiTopicConsumerUnit {
 	workerCount := c.Kafka.WorkerCount
 	if workerCount <= 0 {
 		workerCount = appkafka.DefaultConsumerWorkerCount
@@ -192,13 +186,8 @@ func newKafkaConsumerUnit(c config.Config, handler appkafka.ConsumerHandler, err
 		handler,
 		workerCount,
 		queueSize,
-		appkafka.RetryConfig{
-			MaxRetry: 3,
-			OnFailure: func(ctx context.Context, msg *appkafka.Event, err error) error {
-				logx.Errorf(errFormat, err)
-				return nil
-			},
-		},
+		// 重试耗尽的消息写进死信 topic；进了死信还是丢了，看 reelzero_kafka_consumer_failed_total
+		appkafka.RetryConfig{MaxRetry: 3, DLQTopic: appkafka.DLQTopic(c.Kafka.GroupID)},
 	)
 }
 
